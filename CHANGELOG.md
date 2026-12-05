@@ -22,6 +22,14 @@ names, environment variables, exit codes, error codes, and the shape of
 - Zcash spending keys (`secret-extended-key-…`) and recovery phrases written
   with numbers or commas are now refused too, without being sent anywhere.
 
+### Security
+
+- Updated dependencies with published advisories: `quinn-proto` 0.11.19
+  (RUSTSEC-2026-0523, RUSTSEC-2026-0524), `quinn-udp` 0.5.16
+  (RUSTSEC-2026-0538), `url` 2.5.9 (RUSTSEC-2026-0592), `tokio` 1.54.1
+  (RUSTSEC-2026-0386), `rustix` 1.1.6 (RUSTSEC-2026-0486), and the yanked
+  `pin-project-lite` 0.2.17.
+
 ## [0.1.4] - 2026-10-23
 
 ### Security
