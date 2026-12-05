@@ -257,6 +257,10 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 show_counterparties(out, network, d)
             })
         }
+        Command::KeyExposure { network, address } => {
+            let env = lookup(&["key_exposure", network.code(), &address], &[])?;
+            emit(out, json, &env, |out, d| show_key_exposure(out, network, d))
+        }
         Command::Chart {
             network,
             series,
@@ -368,7 +372,8 @@ fn lookup_inputs(command: &Command) -> Vec<&str> {
         | Command::AddressRank { address, .. }
         | Command::BalanceHistory { address, .. }
         | Command::AddressPoisoning { address, .. }
-        | Command::AddressCounterparties { address, .. } => vec![address],
+        | Command::AddressCounterparties { address, .. }
+        | Command::KeyExposure { address, .. } => vec![address],
         Command::Transaction { hash, .. } | Command::TransactionStatus { hash, .. } => vec![hash],
         Command::Block { id, .. } => vec![id],
         Command::Chart { series, .. } => vec![series],
@@ -1073,6 +1078,33 @@ fn show_balance_history(
             p.v
         )?;
     }
+    Ok(())
+}
+
+fn show_key_exposure(out: &mut dyn Write, n: Network, k: KeyExposure) -> Result<()> {
+    writeln!(out, "{}", k.address)?;
+    let verdict = if k.exposed {
+        "public key exposed on-chain"
+    } else {
+        "public key not exposed"
+    };
+    writeln!(out, "{}: {verdict}", k.label)?;
+    writeln!(out, "Script type: {}", k.script_type)?;
+    match k.balance {
+        Some(balance) => {
+            let counts = match (k.txs_received, k.txs_sent) {
+                (Some(r), Some(s)) => format!(
+                    " ({} received, {} sent)",
+                    plural(r, "transaction"),
+                    group_thousands(s.into())
+                ),
+                _ => String::new(),
+            };
+            writeln!(out, "Balance: {balance} {n}{counts}")?;
+        }
+        None => writeln!(out, "Balance: not visible on-chain")?,
+    }
+    writeln!(out, "{}", k.summary)?;
     Ok(())
 }
 

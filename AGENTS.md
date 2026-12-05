@@ -47,6 +47,7 @@ sochain block LTC latest --json
 sochain fees BTC --json                            # data.suggested_fee_rate (sat/vB)
 sochain price DOGE --json                          # add --currency EUR for euros
 sochain address-poisoning BTC <address> --json     # look-alike senders
+sochain key-exposure BTC <address> --json          # is its public key on-chain?
 sochain chart BTC tx_count --interval day --json
 ```
 
@@ -77,6 +78,12 @@ website or API.
 `address-poisoning` lists look-alike addresses that sent an address dust to
 trick its owner into copying them. Surface any finding to the user, and never
 suggest copying an address from transaction history.
+
+`key-exposure` (mainnet only) says whether an address shows its public key
+on-chain (`data.exposed`): Taproot, legacy P2PK and spent-from addresses do.
+`post_quantum` is always false; hiding a key behind a hash is not
+post-quantum. Balance and counts are null for MWEB and shielded Zcash
+addresses.
 
 ## Limits
 

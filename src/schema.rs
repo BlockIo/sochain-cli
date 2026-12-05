@@ -159,6 +159,12 @@ fn commands() -> Value {
             "api": "GET /address_counterparties/{network}/{address}?limit",
             "data": "address, window_blocks, from_height, building, counterparties[{address, direction (sent | received), amount, txid, height}]"
         },
+        "key-exposure <network> <address>": {
+            "aliases": ["exposure"],
+            "api": "GET /key_exposure/{network}/{address}",
+            "data": "network, address, status (hidden_p2wsh | hidden | unused_hidden | exposed_reused | exposed_p2pk | exposed_taproot | unused_taproot | empty_used | empty_taproot | private_mweb | shielded_zcash | segwit_v2 | witness_unknown | anchor), exposed, has_balance|null, post_quantum (always false), label, script_type, summary, balance|null, txs_received|null, txs_sent|null",
+            "notes": "mainnet BTC, LTC, DOGE and ZEC only (testnets are refused, exit 2); the nullable fields are null for MWEB and shielded Zcash addresses"
+        },
         "chart <network> <series> [--interval block|minute|hour|day] [--from N] [--to N] [--last N]": {
             "api": "GET /charts/{network}/{series}/{interval}?from&to",
             "data": "series, interval, points[{t, v, height?}], oldest first; v is a number, an amount string or an object",

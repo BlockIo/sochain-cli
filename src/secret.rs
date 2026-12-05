@@ -23,7 +23,7 @@ pub fn refuse_secrets(input: &str) -> Result<()> {
 
 pub fn looks_secret(input: &str) -> bool {
     let s = input.trim();
-    is_wif(s) || is_extended_private_key(s) || is_recovery_phrase(s)
+    is_wif(s) || is_extended_private_key(s) || is_zcash_spending_key(s) || is_recovery_phrase(s)
 }
 
 fn is_base58(s: &str) -> bool {
@@ -49,9 +49,20 @@ fn is_extended_private_key(s: &str) -> bool {
     s.len() >= 100 && is_base58(s) && PREFIXES.iter().any(|p| s.starts_with(p))
 }
 
+/// Zcash Sapling extended spending keys (bech32, `secret-extended-key-main1…`
+/// or `-test1…`).
+fn is_zcash_spending_key(s: &str) -> bool {
+    s.to_ascii_lowercase().starts_with("secret-extended-key-")
+}
+
 /// 12 to 24 short lowercase words, the shape of a BIP39 recovery phrase.
+/// Commas and numbering ("1. word 2. word", "1) word") are ignored.
 fn is_recovery_phrase(s: &str) -> bool {
-    let words: Vec<&str> = s.split_whitespace().collect();
+    let words: Vec<&str> = s
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')'))
+        .filter(|w| !w.is_empty())
+        .collect();
     (12..=24).contains(&words.len())
         && words
             .iter()
@@ -81,6 +92,18 @@ mod tests {
         assert!(looks_secret(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
         ));
+        assert!(looks_secret(
+            "abandon, abandon, abandon, abandon, abandon, abandon, abandon, abandon, abandon, abandon, abandon, about"
+        ));
+        assert!(looks_secret(
+            "1. abandon 2. abandon 3. abandon 4. abandon 5. abandon 6. abandon 7. abandon 8. abandon 9. abandon 10. abandon 11. abandon 12. about"
+        ));
+        assert!(looks_secret(
+            "1)abandon 2)abandon 3)abandon 4)abandon 5)abandon 6)abandon 7)abandon 8)abandon 9)abandon 10)abandon 11)abandon 12)about"
+        ));
+        assert!(looks_secret(
+            "secret-extended-key-main1qwerty0000000000000000000000000000000000000000000000000000"
+        ));
     }
 
     #[test]
@@ -97,6 +120,9 @@ mod tests {
             "6389673",
             "latest",
             "what is the bitcoin supply",
+            "zs1z7rejlpsa98s2rrrfkwmaxu53e4ue0ulcrw0h4x5g8jl04tak0d3mm47vdtahatqrlkngh9sly",
+            "ltcmweb1qq0yq03ewm830ugmkkvrvjmyyeslcpwk8ayd7k27qx63sryy6kx3ksqm3k6jd24ld3r5dp5lzx7rm7uyxfujf8sn7v4nlxeqwrcq6k6xxwqdc6tl3",
+            "1, 2, 3",
         ] {
             assert!(!looks_secret(public), "{public}");
         }

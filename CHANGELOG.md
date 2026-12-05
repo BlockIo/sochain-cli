@@ -10,6 +10,16 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
+### Added
+
+- `key-exposure <network> <address>` (alias `exposure`): whether an address
+  shows its public key on-chain, on mainnet BTC, LTC, DOGE and ZEC.
+
+### Changed
+
+- Zcash spending keys (`secret-extended-key-…`) and recovery phrases written
+  with numbers or commas are now refused too, without being sent anywhere.
+
 ## [0.1.4] - 2026-10-23
 
 ### Security

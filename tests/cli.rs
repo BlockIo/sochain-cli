@@ -1106,3 +1106,58 @@ fn price_in_another_currency_is_just_the_price() {
         .stdout("1 BTC = 70,000.00 EUR as of 2026-09-21 14:13:20 UTC\n");
     assert_eq!(m.paths(), ["/api/v3/price/BTC?currency=EUR"]);
 }
+
+#[test]
+fn key_exposure_text_says_whether_the_key_is_exposed() {
+    let addr = "bc1pxwww0ct9ue7e8tdnlmug5m2tamfn7q06sahstg39ys4c9f3340qqxrdu9k";
+    let m = mock(vec![ok(json!({
+        "network": "BTC",
+        "address": addr,
+        "status": "exposed_taproot",
+        "exposed": true,
+        "has_balance": true,
+        "post_quantum": false,
+        "label": "Key exposed (Taproot)",
+        "script_type": "Taproot (P2TR)",
+        "summary": "Taproot puts the public key on-chain.",
+        "balance": "0.50000000",
+        "txs_received": 3,
+        "txs_sent": 1
+    }))]);
+    sochain(&m, &config())
+        .args(["exposure", "btc", addr])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Key exposed (Taproot): public key exposed on-chain",
+        ))
+        .stdout(predicate::str::contains(
+            "Balance: 0.5 BTC (3 transactions received, 1 sent)",
+        ));
+    assert_eq!(m.paths(), [format!("/api/v3/key_exposure/BTC/{addr}")]);
+}
+
+#[test]
+fn key_exposure_handles_private_addresses() {
+    let addr = "zs1z7rejlpsa98s2rrrfkwmaxu53e4ue0ulcrw0h4x5g8jl04tak0d3mm47vdtahatqrlkngh9sly";
+    let m = mock(vec![ok(json!({
+        "network": "ZEC",
+        "address": addr,
+        "status": "shielded_zcash",
+        "exposed": false,
+        "has_balance": null,
+        "post_quantum": false,
+        "label": "Shielded",
+        "script_type": "Sapling",
+        "summary": "Shielded addresses keep keys off the transparent chain.",
+        "balance": null,
+        "txs_received": null,
+        "txs_sent": null
+    }))]);
+    sochain(&m, &config())
+        .args(["key-exposure", "ZEC", addr])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Shielded: public key not exposed"))
+        .stdout(predicate::str::contains("Balance: not visible on-chain"));
+}

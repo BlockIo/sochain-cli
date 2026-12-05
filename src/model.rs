@@ -341,6 +341,22 @@ pub struct Counterparty {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct KeyExposure {
+    pub address: String,
+    pub exposed: bool,
+    pub label: String,
+    pub script_type: String,
+    pub summary: String,
+    /// Null for MWEB and shielded Zcash addresses, like the counts.
+    #[serde(default)]
+    pub balance: Option<Amount>,
+    #[serde(default)]
+    pub txs_received: Option<u64>,
+    #[serde(default)]
+    pub txs_sent: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Chart {
     pub series: String,
     pub interval: String,
