@@ -36,6 +36,7 @@ ENDPOINTS = [
     "/balance_history/{network}/{address}",
     "/address_poisoning/{network}/{address}",
     "/address_counterparties/{network}/{address}",
+    "/key_exposure/{network}/{address}",
     "/charts/{network}/{series}/{interval}",
     "/account_info",
 ]
@@ -73,6 +74,7 @@ REQUIRED = [
     ("AddressPoisoning", ["findings", "[]"], ["sender", "imitates"]),
     ("Counterparties", [], ["address", "counterparties"]),
     ("Counterparties", ["counterparties", "[]"], ["address", "direction", "amount", "txid"]),
+    ("KeyExposure", [], ["address", "exposed", "label", "script_type", "summary"]),
     ("Chart", [], ["series", "interval", "points"]),
     ("ChartPoint", [], ["t"]),
 ]

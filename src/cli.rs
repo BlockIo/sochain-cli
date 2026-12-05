@@ -285,6 +285,20 @@ pub enum Command {
         limit: u32,
     },
 
+    /// Key exposure: whether an address shows its public key on-chain (mainnet BTC, LTC, DOGE, ZEC)
+    #[command(
+        visible_alias = "exposure",
+        after_help = "An address hides its public key behind a hash until it spends; Taproot, \
+            legacy P2PK and spent-from addresses show it. Hiding a key behind a hash is not \
+            post-quantum.\n\nExamples:\n  sochain key-exposure BTC <address>\n  \
+            sochain exposure LTC <address> --json"
+    )]
+    KeyExposure {
+        #[arg(ignore_case = true)]
+        network: Network,
+        address: String,
+    },
+
     /// Chart: a series as a table of values
     #[command(
         after_help = "Series: tx_count, tx_per_min, fees_total, fees_median, block_size, block_interval, \

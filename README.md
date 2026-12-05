@@ -93,6 +93,7 @@ Every lookup names its network first, in any case:
 | `balance-history <net> <address> [--interval day\|week\|month]` | Balance over time, with amounts in and out |
 | `address-poisoning <net> <address>` | Look-alike addresses that sent dust to trick the owner (alias `poisoning`) |
 | `address-counterparties <net> <address>` | Who it paid and was paid by lately (alias `counterparties`) |
+| `key-exposure <net> <address>` | Whether an address shows its public key on-chain, on mainnet BTC, LTC, DOGE or ZEC (alias `exposure`) |
 | `chart <net> <series> [--interval I]` | A chart series as a table, such as `tx_count`, `hashrate` or `price_usd` |
 | `account` | Your plan and requests used (needs an API key) |
 | `auth login` / `logout` / `status` | Save, remove or check your API key |

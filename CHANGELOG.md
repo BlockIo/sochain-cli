@@ -10,6 +10,26 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-05
+
+### Added
+
+- `key-exposure <network> <address>` (alias `exposure`): whether an address
+  shows its public key on-chain, on mainnet BTC, LTC, DOGE and ZEC.
+
+### Changed
+
+- Zcash spending keys (`secret-extended-key-…`) and recovery phrases written
+  with numbers or commas are now refused too, without being sent anywhere.
+
+### Security
+
+- Updated dependencies with published advisories: `quinn-proto` 0.11.19
+  (RUSTSEC-2026-0523, RUSTSEC-2026-0524), `quinn-udp` 0.5.16
+  (RUSTSEC-2026-0538), `url` 2.5.9 (RUSTSEC-2026-0592), `tokio` 1.54.1
+  (RUSTSEC-2026-0386), `rustix` 1.1.6 (RUSTSEC-2026-0486), and the yanked
+  `pin-project-lite` 0.2.17.
+
 ## [0.1.4] - 2026-10-23
 
 ### Security
@@ -61,7 +81,8 @@ names, environment variables, exit codes, error codes, and the shape of
 - `skill` and `mcp` to set up AI agents.
 - `schema` and `guide` for scripts and agents.
 
-[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/BlockIo/sochain-cli/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/BlockIo/sochain-cli/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlockIo/sochain-cli/compare/v0.1.1...v0.1.2
