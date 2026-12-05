@@ -10,6 +10,8 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-05
+
 ### Added
 
 - `key-exposure <network> <address>` (alias `exposure`): whether an address
@@ -71,7 +73,8 @@ names, environment variables, exit codes, error codes, and the shape of
 - `skill` and `mcp` to set up AI agents.
 - `schema` and `guide` for scripts and agents.
 
-[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/BlockIo/sochain-cli/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/BlockIo/sochain-cli/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlockIo/sochain-cli/compare/v0.1.1...v0.1.2
