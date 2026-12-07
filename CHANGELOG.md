@@ -10,7 +10,20 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
-## [0.1.5] - 2026-12-05
+## [0.1.6] - 2026-12-07
+
+Publishes what 0.1.5 contains: the 0.1.5 release build stopped before
+anything was published, because GitHub retired a macOS runner it used.
+
+### Fixed
+
+- Apple-silicon release builds run on a current macOS runner.
+
+### Security
+
+- Updated `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+
+## [0.1.5] - 2026-12-05 [not published]
 
 ### Added
 
@@ -81,7 +94,8 @@ names, environment variables, exit codes, error codes, and the shape of
 - `skill` and `mcp` to set up AI agents.
 - `schema` and `guide` for scripts and agents.
 
-[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/BlockIo/sochain-cli/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/BlockIo/sochain-cli/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/BlockIo/sochain-cli/compare/v0.1.2...v0.1.3

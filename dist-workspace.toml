@@ -35,3 +35,7 @@ github-attestations = true
 "actions/download-artifact" = "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c" # v8
 "actions/setup-node" = "249970729cb0ef3589644e2896645e5dc5ba9c38" # v6
 "actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4
+
+# GitHub retired the macos-14 runner dist picks by default for Apple silicon
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
