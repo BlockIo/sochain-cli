@@ -19,6 +19,10 @@ anything was published, because GitHub retired a macOS runner it used.
 
 - Apple-silicon release builds run on a current macOS runner.
 
+### Security
+
+- Updated `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+
 ## [0.1.5] - 2026-12-05 [not published]
 
 ### Added
