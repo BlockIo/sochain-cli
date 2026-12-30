@@ -248,6 +248,15 @@ fn report_commands() -> Value {
             "aliases":["pq"], "api":"GET /pq/{network}/transactions?filter&scheme&status&unspent&page&limit",
             "data":"network, total_txs, filtered_total, verified_count, consensus_enforced_count, unspent_locks_count, unspent_locked_value, by_scheme, by_status, indexed_to_height, page, limit, transactions[]"
         },
+        "signature-audit tx <network> <txid>": {
+            "aliases":["sig-audit tx"], "api":"GET /signature_audit/{network}/tx/{txid}",
+            "data":"network, txid, block_height?, verdict, warnings[], summary, duplicate_nonces[], anomalies[]"
+        },
+        "signature-audit address <network> <address> [--limit 1-50]": {
+            "aliases":["sig-audit address", "signature-audit addr"], "api":"GET /signature_audit/{network}/{address}?limit",
+            "data":"network, address, verdict, warnings[], summary, duplicate_nonces[], anomalies[], coverage?",
+            "notes":"Requires a Hobby or higher API key (read-only keys accepted). Public addresses only."
+        },
         "key-exposure-batch <mainnet|AUTO> <addresses...|-> [--prefer BTC|LTC]": {
             "aliases":["exposure-batch"], "api":"POST /key_exposure/batch",
             "body":"network, addresses[1-50], prefer? (AUTO only)",

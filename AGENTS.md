@@ -117,6 +117,10 @@ on-chain (`data.exposed`): Taproot, legacy P2PK and spent-from addresses do.
 Hiding a key behind a hash does not make it post-quantum. Balance and counts are null for MWEB and shielded Zcash
 addresses.
 
+`signature-audit tx` (keyless) and `signature-audit address` (Hobby+ key,
+public addresses only) audit on-chain signatures defensively for duplicate
+nonces, non-low-S, non-strict DER, short `r` values and risky sighash flags.
+
 ## Limits
 
 SoChain answers at most a few requests at once per account or IP address.

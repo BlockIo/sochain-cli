@@ -17,7 +17,8 @@ names, environment variables, exit codes, error codes, and the shape of
 - Mainnet analytics overview, metric series, anomalies and signals with
   UTC time ranges and server CSV export.
 - Address safety, transaction risk, UTXO hygiene, quantum exposure,
-  post-quantum transaction lists and batch key exposure. Single and batch
+  post-quantum transaction lists, batch key exposure and signature audits
+  (`signature-audit tx` and `signature-audit address`). Single and batch
   exposure accept `AUTO` and `--prefer`.
 - API-key authenticated buckets, merged history and webhook management
   for all 11 event types. Bulk inputs accept stdin.

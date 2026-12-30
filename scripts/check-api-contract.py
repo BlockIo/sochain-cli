@@ -71,6 +71,8 @@ REPORTS = {
     ("GET", "/key_exposure/{network}/{address}"): "network address status exposed has_balance post_quantum label script_type summary balance txs_received txs_sent",
     ("GET", "/pq/{network}/transactions"): "network total_txs filtered_total verified_count consensus_enforced_count unspent_locks_count unspent_locked_value by_scheme by_status page limit transactions",
     ("GET", "/quantum_exposure/{network}"): "network as_of price_usd supply buckets deltas privacy_pools pq_transactions",
+    ("GET", "/signature_audit/{network}/tx/{txid}"): "network verdict warnings summary duplicate_nonces anomalies",
+    ("GET", "/signature_audit/{network}/{address}"): "network verdict warnings summary duplicate_nonces anomalies",
     ("GET", "/transaction_risk/{network}/{txid}"): "network txid status confirmations block_height transaction_available replaced_by replaced_by_status replaced_by_height replaced_ancestor removed_at risk_level factors rbf_signaling projection fee outputs_summary",
     ("GET", "/utxo_hygiene/{network}/{address}"): "address network verdict warnings poisoning_check summary flagged_utxos flags_truncated",
     ("GET", "/webhooks"): "webhooks",
@@ -99,6 +101,7 @@ QUERY = {
     ("GET", "/buckets/{bucket}/utxo_hygiene"): "limit",
     ("GET", "/key_exposure/{network}/{address}"): "prefer",
     ("GET", "/pq/{network}/transactions"): "filter scheme status unspent page limit",
+    ("GET", "/signature_audit/{network}/{address}"): "limit",
     ("GET", "/utxo_hygiene/{network}/{address}"): "limit",
     ("GET", "/webhooks"): "limit cursor",
 }

@@ -12,6 +12,25 @@ use crate::network::Network;
 use crate::secret::{public_list, refuse_secrets};
 
 #[derive(Debug, Subcommand)]
+pub enum SignatureAudit {
+    /// Audit a transaction's input signatures for nonce reuse and hygiene
+    Tx {
+        #[arg(ignore_case = true)]
+        network: Network,
+        txid: String,
+    },
+    /// Audit an address's recent outgoing signatures across transactions (Hobby+ API key)
+    #[command(visible_alias = "addr")]
+    Address {
+        #[arg(ignore_case = true)]
+        network: Network,
+        address: String,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50))]
+        limit: Option<u32>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Security {
     /// Check a mainnet destination and optionally compare it with a sender
     #[command(visible_alias = "safety")]
@@ -62,6 +81,9 @@ pub enum Security {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: Option<u32>,
     },
+    /// Audit transaction or outgoing address signatures for nonce reuse and hygiene
+    #[command(subcommand, visible_alias = "sig-audit")]
+    SignatureAudit(SignatureAudit),
     /// Public-key visibility for 1–50 addresses (API key required)
     #[command(visible_alias = "exposure-batch")]
     KeyExposureBatch {
@@ -136,6 +158,21 @@ impl Security {
                 ]);
                 api.get(&["pq", network.code(), "transactions"], &query)?
             }
+            Self::SignatureAudit(SignatureAudit::Tx { network, txid: id }) => {
+                api.get(&["signature_audit", network.code(), "tx", &txid(id)?], &[])?
+            }
+            Self::SignatureAudit(SignatureAudit::Address {
+                network,
+                address,
+                limit,
+            }) => {
+                refuse_secrets(address)?;
+                api.require_key("signature-audit address")?;
+                api.get(
+                    &["signature_audit", network.code(), address],
+                    &options([("limit", limit.map(|v| v.to_string()))]),
+                )?
+            }
             Self::KeyExposureBatch { target, addresses } => {
                 let addresses = public_list(addresses, 50)?;
                 let (network, prefer) = target.resolve()?;
@@ -188,6 +225,32 @@ impl Security {
                     &d["transactions"],
                     "height txid scheme role status consensus_enforced",
                 )?;
+            }
+            Self::SignatureAudit(_) => {
+                details(
+                    out,
+                    d,
+                    "block_height warnings summary.txs_scanned summary.inputs_scanned summary.signatures_analyzed summary.ecdsa_signatures summary.schnorr_signatures summary.duplicate_r_groups summary.non_low_s_count summary.non_strict_der_count summary.short_r_count summary.risky_sighash_count summary.truncated coverage",
+                )?;
+                if d["duplicate_nonces"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    writeln!(out, "Duplicate nonces")?;
+                    table(
+                        out,
+                        &d["duplicate_nonces"],
+                        "scheme scope r_hex r_bytes count",
+                    )?;
+                }
+                if d["anomalies"].as_array().is_some_and(|a| !a.is_empty()) {
+                    writeln!(out, "Anomalies")?;
+                    table(
+                        out,
+                        &d["anomalies"],
+                        "txid input_index scheme kind severity detail",
+                    )?;
+                }
             }
             Self::KeyExposureBatch { .. } => {
                 details(

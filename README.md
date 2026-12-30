@@ -141,6 +141,8 @@ use stderr. Redirect CSV to a file for processing.
 | `utxo-hygiene <net> <address> [--limit 1-100]` | Spend costs and flagged outputs (`hygiene`) |
 | `quantum-exposure <mainnet>` | Tracked supply by key visibility and post-quantum counts (`quantum`) |
 | `pq-transactions <net>` | Indexed transactions (`pq`), with `--filter all\|verified\|unspent`, `--scheme`, `--status`, `--unspent`, `--page` and `--limit 1–100` |
+| `signature-audit tx <net> <txid>` | Audit a transaction's input signatures for nonce reuse and hygiene (`sig-audit`) |
+| `signature-audit address <net> <address> [--limit 1-50]` | Audit recent outgoing signatures across transactions (`sig-audit`, Hobby+ API key) |
 | `key-exposure-batch <mainnet\|AUTO> <addresses...\|->` | Ordered results for 1–50 public addresses (`exposure-batch`, requires a key) |
 
 Both exposure commands accept `AUTO` with optional `--prefer BTC` or

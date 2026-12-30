@@ -1768,6 +1768,8 @@ fn validates_before_requesting_anything() {
         vec!["safety", "btc", ADDR, "--sender", secret],
         vec!["risk", "btc", secret],
         vec!["hygiene", "btc", secret],
+        vec!["signature-audit", "address", "btc", secret],
+        vec!["sig-audit", "tx", "btc", secret],
         vec!["exposure-batch", "btc", ADDR, secret],
         vec!["exposure-batch", "auto", "-"],
         vec!["buckets", "add-addresses", "fund", ADDR, "-"],
@@ -1823,6 +1825,8 @@ fn validates_before_requesting_anything() {
         vec!["buckets", "balance", "fund", "--members"],
         vec!["buckets", "transactions", "fund", "--page", "2", "--csv"],
         vec!["buckets", "transactions", "fund", "--page-size", "101"],
+        vec!["signature-audit", "tx", "btc", "not-a-txid"],
+        vec!["signature-audit", "address", "btc", ADDR, "--limit", "51"],
     ] {
         sochain(&m, &config())
             .env("SOCHAIN_API_KEY", KEY)
@@ -1840,6 +1844,7 @@ fn validates_before_requesting_anything() {
         vec!["buckets", "list"],
         vec!["webhooks", "list"],
         vec!["exposure-batch", "BTC", ADDR],
+        vec!["signature-audit", "address", "BTC", ADDR],
     ] {
         sochain(&m, &config())
             .args(args)
@@ -1943,6 +1948,9 @@ fn schema_lists_reports_and_all_webhook_events() {
         "exposure-batch",
         "quantum",
         "pq",
+        "sig-audit tx",
+        "sig-audit address",
+        "signature-audit addr",
     ] {
         assert!(commands.values().any(|v| {
             v["aliases"]
@@ -2048,4 +2056,55 @@ fn webhook_event_types_and_rule_replacement() {
         json!({"id":"w1","rule":{"window":"1d"},"secret":"signing-value"}),
         "1d",
     );
+}
+
+#[test]
+fn signature_audit_tx_and_address() {
+    let m = mock(vec![ok(json!({
+        "network":"BTC",
+        "txid":TXID,
+        "block_height":900000,
+        "verdict":"danger",
+        "warnings":[{"code":"duplicate_nonce_same_key","severity":"danger","title":"Duplicate signature nonce (r) on the same key","detail":"Stop using this signer."}],
+        "summary":{"txs_scanned":1,"inputs_scanned":2,"signatures_analyzed":2,"ecdsa_signatures":2,"schnorr_signatures":0,"duplicate_r_groups":1,"non_low_s_count":1,"non_strict_der_count":0,"short_r_count":0,"risky_sighash_count":0,"truncated":false},
+        "duplicate_nonces":[{"scheme":"ecdsa","scope":"same_key","r_hex":"001122","r_bytes":32,"count":2}],
+        "anomalies":[{"txid":TXID,"input_index":1,"scheme":"ecdsa","kind":"non_low_s","severity":"caution","detail":"high-S"}]
+    }))]);
+    sochain(&m, &config())
+        .args(["sig-audit", "tx", "btc", TXID])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("danger"))
+        .stdout(predicate::str::contains("Duplicate nonces"))
+        .stdout(predicate::str::contains("same_key"))
+        .stdout(predicate::str::contains("Anomalies"))
+        .stdout(predicate::str::contains("non_low_s"));
+    assert_eq!(
+        m.paths(),
+        vec![format!("/api/v3/signature_audit/BTC/tx/{TXID}")]
+    );
+    assert_eq!(m.request(0).method, "GET");
+
+    let m = mock(vec![ok(json!({
+        "network":"BTC",
+        "address":ADDR,
+        "verdict":"ok",
+        "warnings":[],
+        "summary":{"txs_scanned":10,"inputs_scanned":12,"signatures_analyzed":12,"ecdsa_signatures":12,"schnorr_signatures":0,"duplicate_r_groups":0,"non_low_s_count":0,"non_strict_der_count":0,"short_r_count":0,"risky_sighash_count":0,"truncated":false},
+        "duplicate_nonces":[],
+        "anomalies":[]
+    }))]);
+    sochain(&m, &config())
+        .env("SOCHAIN_API_KEY", KEY)
+        .args(["sig-audit", "address", "btc", ADDR, "--limit", "10"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ok"))
+        .stdout(predicate::str::contains("Duplicate nonces").not())
+        .stdout(predicate::str::contains("Anomalies").not());
+    assert_eq!(
+        m.paths(),
+        vec![format!("/api/v3/signature_audit/BTC/{ADDR}?limit=10")]
+    );
+    assert_eq!(m.request(0).method, "GET");
 }
