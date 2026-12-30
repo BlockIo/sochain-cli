@@ -10,6 +10,8 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - Mainnet analytics overview, metric series, anomalies and signals with
@@ -115,7 +117,8 @@ anything was published, because GitHub retired a macOS runner it used.
 - `skill` and `mcp` to set up AI agents.
 - `schema` and `guide` for scripts and agents.
 
-[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BlockIo/sochain-cli/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/BlockIo/sochain-cli/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/BlockIo/sochain-cli/compare/v0.1.3...v0.1.4
