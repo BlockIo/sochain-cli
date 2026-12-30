@@ -12,6 +12,7 @@ pub fn schema() -> Value {
         "terms_of_service": "https://sochain.com/terms",
         "networks": ["BTC", "LTC", "DOGE", "ZEC", "BTCTEST", "LTCTEST", "DOGETEST", "ZECTEST"],
         "output": {
+            "csv": "--csv on analytics and filtered transaction history takes precedence over JSON on stdout",
             "text": "plain English on stdout (default)",
             "json": "--json or SOCHAIN_JSON=1: the API's reply, unchanged, on stdout",
         },
@@ -37,7 +38,8 @@ pub fn schema() -> Value {
             "6": "API key missing, invalid, or out of requests (UNAUTHORIZED)"
         },
         "conventions": {
-            "network": "first argument of every lookup, any case",
+            "network": "network codes are case-insensitive. Mainnet means BTC, LTC, DOGE or ZEC",
+            "lists": "bulk addresses and transaction IDs accept multiple arguments, commas or - for stdin (one per line, up to 1000 unless specified)",
             "amounts": "decimal strings in the network's coin with 8 decimals, e.g. \"0.00112405\"; never floats",
             "times": "unix seconds",
             "time_inputs": "unix seconds, a UTC date (YYYY-MM-DD) or an RFC 3339 timestamp",
@@ -46,17 +48,26 @@ pub fn schema() -> Value {
         "global_flags": {
             "--json": "JSON output (env SOCHAIN_JSON)",
             "--timeout <SECS>": "per-request timeout, default 30 (env SOCHAIN_TIMEOUT)",
-            "--currency <CODE>": "prices in this currency for price, transaction, transactions, block, latest-blocks and the price_usd chart (env SOCHAIN_CURRENCY)"
+            "--currency <CODE>": "prices in this currency for price, transaction, transactions (including buckets), block, latest-blocks and the price_usd chart (env SOCHAIN_CURRENCY)"
         },
         "auth": {
-            "key": "optional for every lookup; read from SOCHAIN_API_KEY, else from the file saved by `sochain auth login`",
-            "header": "API-KEY, sent only to sochain.com"
+            "key": "required for account, buckets, webhooks and key-exposure-batch. Read from SOCHAIN_API_KEY, else from the file saved by `sochain auth login`",
+            "header": "API-KEY, sent only to sochain.com",
+            "webhooks": "Raw JSON can include webhook signing secrets even on reads."
         },
         "commands": commands(),
     })
 }
 
 fn commands() -> Value {
+    let mut commands = basic_commands();
+    if let (Some(map), Value::Object(more)) = (commands.as_object_mut(), report_commands()) {
+        map.extend(more);
+    }
+    commands
+}
+
+fn basic_commands() -> Value {
     json!({
         "balance <network> <address> [--height N | --time T]": {
             "api": "GET /balance/{network}/{address}",
@@ -161,8 +172,9 @@ fn commands() -> Value {
         },
         "key-exposure <network> <address>": {
             "aliases": ["exposure"],
-            "api": "GET /key_exposure/{network}/{address}",
-            "data": "network, address, status (hidden_p2wsh | hidden | unused_hidden | exposed_reused | exposed_p2pk | exposed_taproot | unused_taproot | empty_used | empty_taproot | private_mweb | shielded_zcash | segwit_v2 | witness_unknown | anchor), exposed, has_balance|null, post_quantum (always false), label, script_type, summary, balance|null, txs_received|null, txs_sent|null",
+            "api": "GET /key_exposure/{network}/{address}?prefer",
+            "flags": "AUTO detects a mainnet, with optional --prefer BTC|LTC",
+            "data": "network, address, status (hidden_p2wsh | hidden | unused_hidden | exposed_reused | exposed_p2pk | exposed_taproot | unused_taproot | empty_used | empty_taproot | private_mweb | shielded_zcash | segwit_v2 | witness_unknown | anchor), exposed, has_balance|null, post_quantum, label, script_type, summary, balance|null, txs_received|null, txs_sent|null",
             "notes": "mainnet BTC, LTC, DOGE and ZEC only (testnets are refused, exit 2); the nullable fields are null for MWEB and shielded Zcash addresses"
         },
         "chart <network> <series> [--interval block|minute|hour|day] [--from N] [--to N] [--last N]": {
@@ -193,5 +205,101 @@ fn commands() -> Value {
         "mcp uninstall [--project] [--force]": {},
         "schema": { "does": "print this description" },
         "guide": { "does": "print the usage guide for scripts and AI agents" }
+    })
+}
+
+fn report_commands() -> Value {
+    const WEBHOOK: &str = "id, type, network, url, bucket?, notify_at[]?, threshold?, label?, rule?, status?, verified?, verify_error?, secret?";
+    json!({
+        "analytics overview <mainnet> [--csv]": {
+            "api": "GET /analytics/{network}/overview?format",
+            "data": "sync, catalog.total_metrics, kpis[{id,name,value,unit}], producers.items[], anomalies[], signals, cohorts, quantum_exposure, blockspace_24h, reserves"
+        },
+        "analytics series <mainnet> [--metrics LIST] [--index day1|hour1] [--from T | --last N] [--to T] [--csv]": {
+            "api": "GET /analytics/{network}/series?metrics&index&from&to&format",
+            "data": "network, index, computed_height, dataset_rev, timestamps[], heights[], series{metric:{unit,aggregation,values[]}}",
+            "notes": "1–12 comma-separated metrics. --last counts UTC intervals including the current one or accepts h/d/w/y durations. Converted locally to from/to. Date ends include the last second."
+        },
+        "analytics anomalies <mainnet> [--window 1d|7d|30d|1y] [--limit 1-50] [--csv]": {
+            "api": "GET /analytics/{network}/anomalies?window&limit&format",
+            "data": "network, computed_height, as_of_unix, dataset_rev, methodology_version, anomalies[]"
+        },
+        "analytics signals <mainnet> [--clock fleet|hour1|day1|spot|tip|all] [--family NAME] [--state up|down|neutral|active|inactive|all] [--limit 1-300] [--csv]": {
+            "api": "GET /analytics/{network}/signals?clock&family&state&limit&format",
+            "data": "schema, registry, revision, published_at, cuts[], markets[], rows[{id,clock,state,value,bounds,...}]"
+        },
+        "address-safety <mainnet> <address> [--sender ADDRESS]": {
+            "aliases":["safety"], "api":"GET /address_safety/{network}/{address}?sender",
+            "data":"network, address, sender, verdict, warnings[], exposure, activity, entity, poisoning"
+        },
+        "transaction-risk <network> <txid>": {
+            "aliases":["risk"], "api":"GET /transaction_risk/{network}/{txid}",
+            "data":"network, txid, status, confirmations, risk_level, factors[], rbf_signaling, projection, fee, outputs_summary"
+        },
+        "utxo-hygiene <network> <address> [--limit 1-100]": {
+            "aliases":["hygiene"], "api":"GET /utxo_hygiene/{network}/{address}?limit",
+            "data":"network, address, verdict, warnings[], poisoning_check, summary, flagged_utxos[], flags_truncated"
+        },
+        "quantum-exposure <mainnet>": {
+            "aliases":["quantum"], "api":"GET /quantum_exposure/{network}",
+            "data":"network, as_of, price_usd, supply, buckets, deltas, privacy_pools, pq_transactions"
+        },
+        "pq-transactions <network> [--filter all|verified|unspent] [--scheme NAME] [--status NAME] [--unspent] [--page N] [--limit 1-100]": {
+            "aliases":["pq"], "api":"GET /pq/{network}/transactions?filter&scheme&status&unspent&page&limit",
+            "data":"network, total_txs, filtered_total, verified_count, consensus_enforced_count, unspent_locks_count, unspent_locked_value, by_scheme, by_status, indexed_to_height, page, limit, transactions[]"
+        },
+        "key-exposure-batch <mainnet|AUTO> <addresses...|-> [--prefer BTC|LTC]": {
+            "aliases":["exposure-batch"], "api":"POST /key_exposure/batch",
+            "body":"network, addresses[1-50], prefer? (AUTO only)",
+            "data":"network, results[] in input order (exposure or address and error), summary",
+            "notes":"Read-only. Requires a key. Each entry costs one request."
+        },
+        "buckets list": {"api":"GET /buckets","data":"buckets[{bucket,network,num_addresses,version,created,modified}]"},
+        "buckets get <bucket>": {"api":"GET /buckets/{bucket}","data":"bucket, network, num_addresses, version, created, modified"},
+        "buckets create <network> <name>": {"api":"POST /buckets","body":"network, name","data":"bucket, network, num_addresses, version, created, modified"},
+        "buckets delete <bucket>": {"api":"DELETE /buckets/{bucket}","data":"bucket, deleted"},
+        "buckets addresses <bucket> [--page N]": {
+            "api":"GET /buckets/{bucket}/addresses or GET /buckets/{bucket}/addresses/{page}",
+            "data":"bucket, network, page, page_size, addresses[{address,confirmed,unconfirmed,tx_count,...}], next_cursor, version"
+        },
+        "buckets add-addresses <bucket> <addresses...|->": {
+            "api":"POST /buckets/{bucket}/addresses","body":"addresses[1-1000]","data":"bucket, version, added, already_member, rejected[]"
+        },
+        "buckets remove-addresses <bucket> <addresses...|->": {
+            "api":"DELETE /buckets/{bucket}/addresses","body":"addresses[1-1000]","data":"bucket, version, removed, not_member"
+        },
+        "buckets balance <bucket> [--height N | --time T] [--members]": {
+            "api":"GET /buckets/{bucket}/balance?height&time&members",
+            "data":"bucket, network, confirmed, unconfirmed? or height, time, block_hash, members[]? (--members requires --height or --time)"
+        },
+        "buckets summary <bucket>": {"api":"GET /buckets/{bucket}/summary","data":"bucket, network, num_addresses, txs_total, confirmed_balance, unconfirmed_balance, confirmed_received, funded_addresses, version, ..."},
+        "buckets transactions <bucket> [--page N | filters]": {
+            "api":"GET /buckets/{bucket}/transactions?from_height&to_height&from_time&to_time&direction&unconfirmed&page_size&cursor&format&currency or GET /buckets/{bucket}/transactions/{page}?currency",
+            "filters":"--from-height, --to-height, --from-time, --to-time, --direction in|out|both, --unconfirmed include|exclude|only, --page-size 1-100 (500 with --csv), --cursor, --csv",
+            "data":"bucket, network, transactions[], next_cursor, tip_height, version?, page?, reorged?"
+        },
+        "buckets unspent-outputs <bucket> [--page N]": {
+            "aliases":["utxos","unspent"],"api":"GET /buckets/{bucket}/unspent_outputs or GET /buckets/{bucket}/unspent_outputs/{page}",
+            "data":"outputs[{hash,index,address,value,block,...}], total, page, next_cursor, tip_height, version, bucket, network"
+        },
+        "buckets exposure <bucket> [--limit 1-500]": {"api":"GET /buckets/{bucket}/exposure?limit","data":"bucket, network, version, as_of, rules_version, summary, exposed_funded[]"},
+        "buckets utxo-hygiene <bucket> [--limit 1-100]": {"aliases":["hygiene"],"api":"GET /buckets/{bucket}/utxo_hygiene?limit","data":"bucket, network, version, as_of, verdict, warnings[], summary, flagged_utxos[], flags_truncated"},
+        "webhooks list [--limit 1-500] [--cursor CURSOR]": {"api":"GET /webhooks?limit&cursor","data":"webhooks[], next_cursor"},
+        "webhooks get <id>": {"api":"GET /webhooks/{id}","data":WEBHOOK},
+        "webhooks create --type EVENT --url HTTPS [--network NET] [--bucket NAME | --addresses LIST | --transactions LIST] [--notify-at LIST] [--label TEXT] [--threshold RATE] [--rule JSON]": {
+            "api":"POST /webhooks","events":crate::webhooks::EVENTS,
+            "body":"type, url, network (required unless bucket supplied), bucket?, addresses[]?, transactions[]?, notify_at[]? (0-100, transaction.confirmation starts at 1), label?, threshold?, rule? (object)",
+            "data":WEBHOOK, "notes":"Text prints the signing secret once. Save it securely."
+        },
+        "webhooks update <id> [--url HTTPS] [--status active|paused] [--label TEXT] [--notify-at LIST] [--threshold RATE] [--rule JSON]": {
+            "api":"PATCH /webhooks/{id}", "body":"at least one of url, status, label, notify_at[], threshold or rule (object)", "data":WEBHOOK
+        },
+        "webhooks delete <id>": {"api":"DELETE /webhooks/{id}","data":"id, deleted"},
+        "webhooks verify <id>": {"api":"POST /webhooks/{id}/verify","data":WEBHOOK},
+        "webhooks test <id>": {"api":"POST /webhooks/{id}/test","data":"id, queued"},
+        "webhooks deliveries <id>": {"api":"GET /webhooks/{id}/deliveries","data":"id, deliveries[]"},
+        "webhooks add-addresses <id> <addresses...|->": {"api":"POST /webhooks/{id}/addresses","body":"addresses[1-1000]","data":"id, added, num_addresses"},
+        "webhooks remove-addresses <id> <addresses...|->": {"api":"DELETE /webhooks/{id}/addresses","body":"addresses[1-1000]","data":"id, removed"},
+        "webhooks add-transactions <id> <txids...|->": {"api":"POST /webhooks/{id}/transactions","body":"transactions[1-1000]","data":"id, added"},
     })
 }

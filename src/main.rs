@@ -2,8 +2,10 @@
 //! terminal, via SoChain.
 
 mod amount;
+mod analytics;
 mod api;
 mod auth;
+mod buckets;
 mod cli;
 mod commands;
 mod error;
@@ -13,8 +15,10 @@ mod network;
 mod sanitize;
 mod schema;
 mod secret;
+mod security;
 mod skill;
 mod time;
+mod webhooks;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -35,7 +39,7 @@ fn main() -> ExitCode {
     };
     let json = cli.json;
     let stdout = io::BufWriter::new(io::stdout().lock());
-    let mut out: Box<dyn Write> = if json {
+    let mut out: Box<dyn Write> = if json || cli.command.csv() {
         Box::new(stdout)
     } else {
         Box::new(sanitize::Sanitized(stdout))

@@ -19,8 +19,9 @@ $ sochain transactions BTC <address> --from-time 2025-01-01 --direction in
 Output is plain English by default. Add `--json` to any command for the SoChain
 API's reply, unchanged, for scripts and AI agents.
 
-`sochain` is read-only: it never needs private keys and never sends
-transactions. Lookups work without an account; an API key raises the limits.
+`sochain` never needs private keys or sends blockchain transactions.
+Most lookups work without an account. You can also manage address buckets
+and webhooks with an API key.
 
 ## Install
 
@@ -59,7 +60,7 @@ Prebuilt binaries for each platform are attached to every
 
 ## Networks
 
-Every lookup names its network first, in any case:
+Network codes are case-insensitive. Buckets use their saved network.
 
 | Code | Network |
 |---|---|
@@ -105,9 +106,105 @@ Every lookup names its network first, in any case:
 `--currency EUR` (or any of 30 currencies) shows prices in that currency
 instead of US dollars. Run `sochain <command> --help` for details and examples.
 
+## Analytics
+
+All four commands take a mainnet code and support `--csv` and `--json`.
+
+```sh
+sochain analytics overview BTC
+sochain analytics series LTC --metrics mvrv,sopr --index day1 --last 30 --csv > metrics.csv
+sochain analytics anomalies DOGE --window 7d --limit 10
+sochain analytics signals ZEC --clock tip --state active --limit 20 --json
+```
+
+- `overview` includes KPIs, producers, anomalies and active signals.
+- `series` accepts 1–12 comma-separated metrics and `--index day1` (default)
+  or `hour1`. Use `--from` and `--to` with Unix seconds, UTC dates
+  (`YYYY-MM-DD`) or RFC 3339 timestamps. Dates include the entire day.
+  In place of `--from`, `--last 30` selects 30 UTC intervals including the
+  current interval, ending at `--to` or now. Durations such as `24h`, `7d`,
+  `2w` and `1y` (365 days) also work. Keyless history covers the most recent
+  90 days at daily resolution or 7 days at hourly resolution.
+- `anomalies` takes `--window 1d|7d|30d|1y` and `--limit 1–50`.
+- `signals` takes `--clock fleet|hour1|day1|spot|tip|all`, `--family NAME`,
+  `--state up|down|neutral|active|inactive|all` and `--limit 1–300`.
+
+CSV goes directly to stdout, including when `SOCHAIN_JSON=1`. Errors still
+use stderr. Redirect CSV to a file for processing.
+
+## Address and transaction reports
+
+| Command | Result |
+|---|---|
+| `address-safety <mainnet> <address> [--sender ADDRESS]` | Destination warnings and available sender checks (`safety`) |
+| `transaction-risk <net> <txid>` | Settlement status, risk factors and replacements (`risk`) |
+| `utxo-hygiene <net> <address> [--limit 1-100]` | Spend costs and flagged outputs (`hygiene`) |
+| `quantum-exposure <mainnet>` | Tracked supply by key visibility and post-quantum counts (`quantum`) |
+| `pq-transactions <net>` | Indexed transactions (`pq`), with `--filter all\|verified\|unspent`, `--scheme`, `--status`, `--unspent`, `--page` and `--limit 1–100` |
+| `key-exposure-batch <mainnet\|AUTO> <addresses...\|->` | Ordered results for 1–50 public addresses (`exposure-batch`, requires a key) |
+
+Both exposure commands accept `AUTO` with optional `--prefer BTC` or
+`--prefer LTC` for ambiguous addresses. Each batch entry costs one request,
+including duplicates and invalid addresses. Inspect individual errors in
+`data.results`. For all bulk address and transaction ID inputs, pass separate
+arguments, a comma-separated list or `-` for one entry per line on stdin.
+
+```sh
+sochain exposure-batch AUTO --prefer BTC - --json < addresses.txt
+```
+
+## Buckets and webhooks
+
+These commands require a key and appropriate plan access. Changes affect
+your SoChain account. Bulk membership changes accept up to 1,000 entries.
+
+| Command after `sochain buckets` | Action |
+|---|---|
+| `list`, `get <bucket>` | Inspect buckets |
+| `create <net> <name>`, `delete <bucket>` | Create or delete a group |
+| `addresses <bucket> [--page N]` | List members with balances |
+| `add-addresses <bucket> <addresses...>`, `remove-addresses <bucket> <addresses...>` | Change membership. Check `rejected` after adding |
+| `balance <bucket> [--height N \| --time T] [--members]` | Current or historical totals. Member balances require a historical query |
+| `summary <bucket>` | Transaction and balance totals |
+| `transactions <bucket>` | Merged history with the same page, filter, currency and CSV options as address history |
+| `unspent-outputs <bucket> [--page N]` | Spendable outputs (`utxos`, `unspent`) |
+| `exposure <bucket> [--limit 1-500]` | Mainnet exposure totals and funded addresses |
+| `utxo-hygiene <bucket> [--limit 1-100]` | Spend costs for scanned outputs (`hygiene`) |
+
+```sh
+sochain webhooks list --limit 20
+sochain webhooks create --type address.transaction --bucket receipts \
+  --url https://example.org/events --notify-at 0,1 --label receipts
+sochain webhooks update <id> --status paused
+sochain webhooks deliveries <id>
+```
+
+Creation requires a public HTTPS URL and `--network NET` unless a bucket
+provides the network. Choose an event with `--type`.
+
+| Event | Options |
+|---|---|
+| `address.transaction` | `--bucket` or `--addresses`, optional `--notify-at` (0–100) |
+| `address.poisoning`, `address.key_exposed` | Mainnet `--bucket` or `--addresses` |
+| `transaction.confirmation` | `--transactions`, optional `--notify-at` (1–100) |
+| `block.new` | Network only |
+| `fees.below`, `fees.above` | `--threshold RATE` |
+| `metric.crossed`, `signal.state_changed`, `anomaly.triggered`, `mining.concentration` | Mainnet `--rule` with a JSON object |
+
+Use `webhooks list [--limit 1-500] [--cursor CURSOR]` or `get <id>`.
+`update <id>` accepts only the fields you want to change from `--url`,
+`--label`, `--status active|paused`, `--notify-at`, `--threshold` and `--rule`.
+Use `add-addresses`, `remove-addresses` or `add-transactions` followed by the
+ID and entries. `verify <id>` sends a challenge, `test <id>` queues an event,
+`deliveries <id>` shows recent attempts and `delete <id>` removes the webhook.
+
+**Protect webhook output.** Text mode shows the signing secret only on
+creation. Save it securely. Raw JSON preserves any returned secret, including
+on reads. Keep it out of logs.
+
 ## API key
 
-Lookups work without a key: at least 2,500 a day per IP address, and up to
+Most lookups work without a key: at least 2,500 a day per IP address, and up to
 25,000 when there's room. For more, get a
 key at [sochain.com/signin](https://sochain.com/signin) (plans and limits:
 [sochain.com/pricing](https://sochain.com/pricing)), then either:
@@ -151,7 +248,13 @@ sent only to sochain.com, and never printed.
 
 The CLI refuses input that looks like a private key or recovery phrase,
 without sending it anywhere. Text from the API is stripped of terminal control
-characters before it is printed.
+characters before it is printed. Always verify payment destinations
+independently. An address safety verdict covers only the checks available.
+
+Reads (including exposure batches) retry HTTP 429 up to three times with
+waits of at most 30 seconds. HTTP 503 retries require a numeric `Retry-After`
+of at most five seconds, with two retries at most. Account changes are
+never retried automatically. Check the current state after a timeout.
 
 ## Settings
 

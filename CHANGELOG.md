@@ -10,6 +10,27 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
+### Added
+
+- Mainnet analytics overview, metric series, anomalies and signals with
+  UTC time ranges and server CSV export.
+- Address safety, transaction risk, UTXO hygiene, quantum exposure,
+  post-quantum transaction lists and batch key exposure. Single and batch
+  exposure accept `AUTO` and `--prefer`.
+- API-key authenticated buckets, merged history and webhook management
+  for all 11 event types. Bulk inputs accept stdin.
+
+### Changed
+
+- Read requests retry busy responses twice at most, waiting up to five
+  seconds each time. Rate limits retain their own retry budget.
+  Account changes are never replayed automatically.
+
+### Fixed
+
+- Keyless HTTP 403 errors that mention an API key no longer repeat the hint.
+- CSV output preserves the server's line endings.
+
 ## [0.1.6] - 2026-12-07
 
 Publishes what 0.1.5 contains: the 0.1.5 release build stopped before

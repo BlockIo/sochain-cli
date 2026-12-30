@@ -4,7 +4,7 @@
 //! tests are skipped under `--release`.
 #![cfg(debug_assertions)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -55,6 +55,8 @@ fn with_header(mut r: Reply, name: &'static str, value: &str) -> Reply {
 /// One request as the mock saw it.
 #[derive(Debug, Clone)]
 struct Seen {
+    method: String,
+    body: Option<Value>,
     path: String,
     /// Header names lower-cased.
     headers: Vec<(String, String)>,
@@ -114,7 +116,24 @@ fn mock(replies: Vec<Reply>) -> Mock {
                 }
                 line.clear();
             }
-            log.lock().unwrap().push(Seen { path, headers });
+            let method = request_line.split_whitespace().next().unwrap().to_owned();
+            let mut seen = Seen {
+                method,
+                path,
+                headers,
+                body: None,
+            };
+            let length: usize = seen
+                .header("content-length")
+                .unwrap_or("0")
+                .parse()
+                .unwrap();
+            if length > 0 {
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                seen.body = Some(serde_json::from_slice(&body).unwrap());
+            }
+            log.lock().unwrap().push(seen);
             let mut head = format!(
                 "HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n",
                 r.status,
@@ -1160,4 +1179,873 @@ fn key_exposure_handles_private_addresses() {
         .success()
         .stdout(predicate::str::contains("Shielded: public key not exposed"))
         .stdout(predicate::str::contains("Balance: not visible on-chain"));
+}
+
+/// Exercise both renderers against the same response, including extra fields.
+fn operation(
+    args: &[&str],
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    mut data: Value,
+    expected: &str,
+) {
+    data["future_field"] = json!({"optional":null});
+    let m = mock(vec![ok(data.clone()), ok(data.clone())]);
+    let cfg = config();
+    for i in 0..2 {
+        let mut command = sochain(&m, &cfg);
+        command.env("SOCHAIN_API_KEY", KEY).args(args);
+        if i == 1 {
+            command.arg("--json");
+        }
+        let result = command.assert().success().stderr("");
+        let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        if i == 1 {
+            assert_eq!(
+                serde_json::from_str::<Value>(stdout).unwrap(),
+                json!({"status":"success","data":data})
+            );
+        } else {
+            assert!(stdout.contains(expected), "{args:?}: {stdout}");
+            assert!(!stdout.contains(KEY));
+            let count = usize::from(args.starts_with(&["webhooks", "create"]));
+            assert_eq!(
+                stdout.matches("signing-value").count(),
+                count,
+                "{args:?}: {stdout}"
+            );
+        }
+        let seen = m.request(i);
+        assert_eq!(seen.method, method);
+        assert_eq!(seen.path, format!("/api/v3/{path}"));
+        assert_eq!(seen.header("api-key"), Some(KEY));
+        assert_eq!(seen.header("accept"), Some("application/json"));
+        assert_eq!(
+            seen.header("content-type"),
+            body.as_ref().map(|_| "application/json")
+        );
+        assert_eq!(seen.body, body);
+    }
+}
+
+#[test]
+fn analytics_live_shapes_and_queries() {
+    operation(
+        &["analytics", "overview", "btc"],
+        "GET",
+        "analytics/BTC/overview",
+        None,
+        json!({"sync":{"computed_height":982279},"kpis":[{"name":"Exposed supply","value":10}],"catalog":{"total_metrics":85},"producers":{"items":[{"name":"Sample pool"}]},"signals":{"active_count":0,"items":[]},"anomalies":[]}),
+        "Exposed supply",
+    );
+    operation(
+        &[
+            "analytics",
+            "series",
+            "btc",
+            "--metrics",
+            "mvrv,sopr",
+            "--index",
+            "day1",
+            "--from",
+            "1970-01-01T02:00:00+02:00",
+            "--to",
+            "1970-01-02",
+        ],
+        "GET",
+        "analytics/BTC/series?metrics=mvrv%2Csopr&index=day1&from=0&to=172799",
+        None,
+        json!({"timestamps":[0,86400],"heights":[1,2],"series":{"mvrv":{"unit":"ratio","aggregation":"last","values":[0.97,null]},"sopr":{"values":[null,1.25]}}}),
+        "1970-01-02 00:00:00 UTC\t2\t—\t1.25",
+    );
+    operation(
+        &[
+            "analytics",
+            "series",
+            "ltc",
+            "--index",
+            "hour1",
+            "--last",
+            "2",
+            "--to",
+            "90000",
+        ],
+        "GET",
+        "analytics/LTC/series?index=hour1&from=86400&to=90000",
+        None,
+        json!({"series":{"price_usd":{"values":[]}}}),
+        "price_usd",
+    );
+    operation(
+        &[
+            "analytics",
+            "anomalies",
+            "DOGE",
+            "--window",
+            "7d",
+            "--limit",
+            "2",
+        ],
+        "GET",
+        "analytics/DOGE/anomalies?window=7d&limit=2",
+        None,
+        json!({"anomalies":[{"series":"segwit_adoption_pct","window":"7d","z_score":-8.1}]}),
+        "segwit_adoption_pct",
+    );
+    operation(
+        &[
+            "analytics",
+            "signals",
+            "zec",
+            "--clock",
+            "tip",
+            "--family",
+            "mining",
+            "--state",
+            "all",
+            "--limit",
+            "30",
+        ],
+        "GET",
+        "analytics/ZEC/signals?clock=tip&family=mining&state=all&limit=30",
+        None,
+        json!({"rows":[{"id":"producer_top_share_bounds","state":null,"bounds":["0.258451","0.263905"]}]}),
+        "0.258451, 0.263905",
+    );
+}
+
+#[test]
+fn analytics_and_bucket_csv_are_verbatim() {
+    let csv = "a,b\r\n1,2\r\n";
+    for endpoint in ["overview", "anomalies", "series", "signals", "transactions"] {
+        let bucket = endpoint == "transactions";
+        let (group, id, path) = if bucket {
+            ("buckets", "cold", "buckets/cold")
+        } else {
+            ("analytics", "BTC", "analytics/BTC")
+        };
+        let m = mock(vec![Reply {
+            status: 200,
+            headers: vec![],
+            content_type: "text/csv",
+            body: csv.into(),
+        }]);
+        sochain(&m, &config())
+            .env("SOCHAIN_API_KEY", KEY)
+            .args([group, endpoint, id, "--csv"])
+            .assert()
+            .success()
+            .stdout(csv);
+        assert_eq!(m.request(0).header("accept"), Some("text/csv"));
+        assert_eq!(m.paths(), [format!("/api/v3/{path}/{endpoint}?format=csv")]);
+    }
+}
+
+#[test]
+fn csv_json_errors_and_keyless_forbidden_are_preserved() {
+    let message = "Keyless analytics history is limited. Send a free API KEY for 1 year.";
+    for (status, exit) in [(403, 6), (400, 2), (503, 4)] {
+        let m = mock(vec![fail(status, message)]);
+        let result = sochain(&m, &config())
+            .args(["analytics", "series", "BTC", "--csv", "--json"])
+            .assert()
+            .code(exit)
+            .stdout("");
+        let error: Value = serde_json::from_slice(&result.get_output().stderr).unwrap();
+        assert_eq!(error["data"]["error_message"], message);
+    }
+}
+
+#[test]
+fn public_reports_and_batch() {
+    operation(
+        &["safety", "btc", ADDR, "--sender", OTHER],
+        "GET",
+        &format!("address_safety/BTC/{ADDR}?sender={OTHER}"),
+        None,
+        json!({"network":"BTC","address":ADDR,"verdict":"caution","warnings":[{"title":"Visible public key"}]}),
+        "Visible public key",
+    );
+    operation(
+        &["risk", "btctest", TXID],
+        "GET",
+        &format!("transaction_risk/BTCTEST/{TXID}"),
+        None,
+        json!({"txid":TXID,"status":"pending","risk_level":"medium","factors":[{"title":"Pending"}]}),
+        TXID,
+    );
+    operation(
+        &["hygiene", "btc", ADDR, "--limit", "5"],
+        "GET",
+        &format!("utxo_hygiene/BTC/{ADDR}?limit=5"),
+        None,
+        json!({"summary":{"utxos_scanned":5},"flagged_utxos":[{"txid":TXID,"classification":"uneconomical_dust"}]}),
+        "uneconomical_dust",
+    );
+    operation(
+        &["quantum", "ltc"],
+        "GET",
+        "quantum_exposure/LTC",
+        None,
+        json!({"supply":{"exposed":"42.00000000"}}),
+        "42.00000000",
+    );
+    operation(
+        &[
+            "pq",
+            "ltctest",
+            "--filter",
+            "verified",
+            "--scheme",
+            "s",
+            "--status",
+            "verified",
+            "--unspent",
+            "--page",
+            "2",
+            "--limit",
+            "3",
+        ],
+        "GET",
+        "pq/LTCTEST/transactions?filter=verified&scheme=s&status=verified&unspent=true&page=2&limit=3",
+        None,
+        json!({"total_txs":4,"transactions":[{"txid":TXID,"scheme":"s"}]}),
+        TXID,
+    );
+    operation(
+        &["exposure-batch", "auto", "--prefer", "ltc", ADDR, OTHER],
+        "POST",
+        "key_exposure/batch",
+        Some(json!({"network":"AUTO","prefer":"LTC","addresses":[ADDR,OTHER]})),
+        json!({"summary":{"checked":1},"results":[{"address":ADDR,"balance":null},{"address":OTHER,"error":"invalid"}]}),
+        OTHER,
+    );
+    operation(
+        &["exposure", "auto", ADDR, "--prefer", "btc"],
+        "GET",
+        &format!("key_exposure/AUTO/{ADDR}?prefer=BTC"),
+        None,
+        json!({"address":ADDR,"network":"BTC","label":"Hidden","script_type":"P2PKH","summary":"Unused","exposed":false,"balance":"0.10000000"}),
+        "0.1 BTC",
+    );
+}
+
+#[test]
+fn bucket_routes() {
+    let info = json!({"bucket":"fund","network":"BTC","num_addresses":1,"version":3});
+    operation(
+        &["buckets", "list"],
+        "GET",
+        "buckets",
+        None,
+        json!({"buckets":[info]}),
+        "fund",
+    );
+    operation(
+        &["buckets", "get", "fund"],
+        "GET",
+        "buckets/fund",
+        None,
+        info.clone(),
+        "fund",
+    );
+    operation(
+        &["buckets", "create", "btc", "fund"],
+        "POST",
+        "buckets",
+        Some(json!({"name":"fund","network":"BTC"})),
+        info,
+        "fund",
+    );
+    operation(
+        &["buckets", "delete", "fund"],
+        "DELETE",
+        "buckets/fund",
+        None,
+        json!({"bucket":"fund","deleted":true}),
+        "deleted",
+    );
+    operation(
+        &["buckets", "add-addresses", "fund", ADDR, OTHER],
+        "POST",
+        "buckets/fund/addresses",
+        Some(json!({"addresses":[ADDR,OTHER]})),
+        json!({"added":1,"rejected":[{"address":OTHER,"reason":"invalid"}]}),
+        OTHER,
+    );
+    operation(
+        &["buckets", "remove-addresses", "fund", ADDR],
+        "DELETE",
+        "buckets/fund/addresses",
+        Some(json!({"addresses":[ADDR]})),
+        json!({"removed":1}),
+        "removed",
+    );
+    operation(
+        &[
+            "buckets",
+            "balance",
+            "fund",
+            "--time",
+            "2026-04-01",
+            "--members",
+        ],
+        "GET",
+        "buckets/fund/balance?time=2026-04-01&members=true",
+        None,
+        json!({"confirmed":"0.12340000","members":[{"address":ADDR}]}),
+        ADDR,
+    );
+    operation(
+        &["buckets", "summary", "fund"],
+        "GET",
+        "buckets/fund/summary",
+        None,
+        json!({"txs_total":89}),
+        "89",
+    );
+    operation(
+        &["buckets", "exposure", "fund", "--limit", "300"],
+        "GET",
+        "buckets/fund/exposure?limit=300",
+        None,
+        json!({"exposed_funded":[{"address":ADDR}]}),
+        ADDR,
+    );
+    operation(
+        &["buckets", "hygiene", "fund", "--limit", "10"],
+        "GET",
+        "buckets/fund/utxo_hygiene?limit=10",
+        None,
+        json!({"verdict":"caution"}),
+        "caution",
+    );
+    for (cmd, path, key, field, sample) in [
+        ("addresses", "addresses", "addresses", "address", ADDR),
+        ("utxos", "unspent_outputs", "outputs", "hash", TXID),
+        ("transactions", "transactions", "transactions", "hash", TXID),
+    ] {
+        for page in [false, true] {
+            let mut args = vec!["buckets", cmd, "fund"];
+            if page {
+                args.extend(["--page", "2"]);
+            }
+            let suffix = if page { "/2" } else { "" };
+            operation(
+                &args,
+                "GET",
+                &format!("buckets/fund/{path}{suffix}"),
+                None,
+                json!({(key):[{(field):sample}]}),
+                sample,
+            );
+        }
+    }
+    operation(
+        &[
+            "buckets",
+            "transactions",
+            "fund",
+            "--currency",
+            "eur",
+            "--from-height",
+            "12",
+            "--direction",
+            "out",
+            "--unconfirmed",
+            "exclude",
+            "--page-size",
+            "3",
+            "--cursor",
+            "a+b",
+        ],
+        "GET",
+        "buckets/fund/transactions?currency=EUR&from_height=12&direction=out&unconfirmed=exclude&page_size=3&cursor=a%2Bb",
+        None,
+        json!({"transactions":[],"next_cursor":"cursor2"}),
+        "cursor2",
+    );
+}
+
+#[test]
+fn webhook_routes_and_secret_visibility() {
+    let url = "https://example.org/events";
+    let hook = json!({"id":"w1","network":"BTC","type":"address.transaction","url":url,"secret":"signing-value"});
+    operation(
+        &["webhooks", "list", "--limit", "20", "--cursor", "a+b"],
+        "GET",
+        "webhooks?limit=20&cursor=a%2Bb",
+        None,
+        json!({"webhooks":[hook]}),
+        "w1",
+    );
+    operation(
+        &["webhooks", "get", "w1"],
+        "GET",
+        "webhooks/w1",
+        None,
+        hook.clone(),
+        url,
+    );
+    operation(
+        &[
+            "webhooks",
+            "create",
+            "--type",
+            "address.transaction",
+            "--url",
+            url,
+            "--network",
+            "btc",
+            "--addresses",
+            ADDR,
+            OTHER,
+            "--notify-at",
+            "0,1",
+            "--label",
+            "receipts",
+        ],
+        "POST",
+        "webhooks",
+        Some(
+            json!({"type":"address.transaction","url":url,"network":"BTC","addresses":[ADDR,OTHER],"notify_at":[0,1],"label":"receipts"}),
+        ),
+        hook.clone(),
+        "signing-value",
+    );
+    operation(
+        &[
+            "webhooks",
+            "create",
+            "--type",
+            "address.poisoning",
+            "--url",
+            url,
+            "--bucket",
+            "fund",
+        ],
+        "POST",
+        "webhooks",
+        Some(json!({"type":"address.poisoning","url":url,"bucket":"fund"})),
+        hook.clone(),
+        "signing-value",
+    );
+    operation(
+        &[
+            "webhooks",
+            "create",
+            "--type",
+            "metric.crossed",
+            "--url",
+            url,
+            "--network",
+            "BTC",
+            "--rule",
+            r#"{"metric":"mvrv","threshold":2}"#,
+        ],
+        "POST",
+        "webhooks",
+        Some(
+            json!({"type":"metric.crossed","url":url,"network":"BTC","rule":{"metric":"mvrv","threshold":2}}),
+        ),
+        hook.clone(),
+        "signing-value",
+    );
+    operation(
+        &[
+            "webhooks",
+            "create",
+            "--type",
+            "transaction.confirmation",
+            "--url",
+            url,
+            "--network",
+            "BTC",
+            "--transactions",
+            TXID,
+        ],
+        "POST",
+        "webhooks",
+        Some(
+            json!({"type":"transaction.confirmation","url":url,"network":"BTC","transactions":[TXID]}),
+        ),
+        hook.clone(),
+        "signing-value",
+    );
+    operation(
+        &[
+            "webhooks",
+            "update",
+            "w1",
+            "--status",
+            "paused",
+            "--label",
+            "new",
+            "--url",
+            url,
+            "--notify-at",
+            "2,3",
+        ],
+        "PATCH",
+        "webhooks/w1",
+        Some(json!({"status":"paused","label":"new","url":url,"notify_at":[2,3]})),
+        hook.clone(),
+        "w1",
+    );
+    operation(
+        &["webhooks", "update", "w1", "--threshold", "2.5"],
+        "PATCH",
+        "webhooks/w1",
+        Some(json!({"threshold":2.5})),
+        hook.clone(),
+        "w1",
+    );
+    operation(
+        &["webhooks", "verify", "w1"],
+        "POST",
+        "webhooks/w1/verify",
+        None,
+        hook,
+        "w1",
+    );
+    operation(
+        &["webhooks", "test", "w1"],
+        "POST",
+        "webhooks/w1/test",
+        None,
+        json!({"queued":true}),
+        "queued",
+    );
+    operation(
+        &["webhooks", "deliveries", "w1"],
+        "GET",
+        "webhooks/w1/deliveries",
+        None,
+        json!({"deliveries":[{"status":"sent","secret":"signing-value"}]}),
+        "sent",
+    );
+    operation(
+        &["webhooks", "delete", "w1"],
+        "DELETE",
+        "webhooks/w1",
+        None,
+        json!({"deleted":true}),
+        "deleted",
+    );
+    operation(
+        &["webhooks", "add-addresses", "w1", ADDR],
+        "POST",
+        "webhooks/w1/addresses",
+        Some(json!({"addresses":[ADDR]})),
+        json!({"added":1}),
+        "added",
+    );
+    operation(
+        &["webhooks", "remove-addresses", "w1", ADDR],
+        "DELETE",
+        "webhooks/w1/addresses",
+        Some(json!({"addresses":[ADDR]})),
+        json!({"removed":1}),
+        "removed",
+    );
+    operation(
+        &["webhooks", "add-transactions", "w1", TXID],
+        "POST",
+        "webhooks/w1/transactions",
+        Some(json!({"transactions":[TXID]})),
+        json!({"added":1}),
+        "added",
+    );
+}
+
+#[test]
+fn validates_before_requesting_anything() {
+    let m = mock(vec![ok(json!({}))]);
+    let secret = "secret-extended-key-test1sample";
+    for args in [
+        vec!["safety", "btc", secret],
+        vec!["safety", "btc", ADDR, "--sender", secret],
+        vec!["risk", "btc", secret],
+        vec!["hygiene", "btc", secret],
+        vec!["exposure-batch", "btc", ADDR, secret],
+        vec!["exposure-batch", "auto", "-"],
+        vec!["buckets", "add-addresses", "fund", ADDR, "-"],
+        vec!["buckets", "remove-addresses", "fund", secret],
+        vec!["webhooks", "add-addresses", "w1", ADDR, secret],
+        vec!["webhooks", "remove-addresses", "w1", "-"],
+        vec!["webhooks", "add-transactions", "w1", TXID, secret],
+        vec![
+            "webhooks",
+            "create",
+            "--type",
+            "address.transaction",
+            "--network",
+            "BTC",
+            "--url",
+            "https://example.org",
+            "--addresses",
+            secret,
+        ],
+        vec![
+            "webhooks",
+            "create",
+            "--type",
+            "transaction.confirmation",
+            "--network",
+            "BTC",
+            "--url",
+            "https://example.org",
+            "--transactions",
+            "-",
+        ],
+    ] {
+        sochain(&m, &config())
+            .env("SOCHAIN_API_KEY", KEY)
+            .args(args)
+            .arg("--json")
+            .write_stdin(format!("{ADDR}\n{secret}\n"))
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("private key"))
+            .stderr(predicate::str::contains(secret).not());
+    }
+    for args in [
+        vec!["analytics", "overview", "BTCTEST"],
+        vec!["analytics", "anomalies", "BTC", "--limit", "51"],
+        vec!["analytics", "series", "BTC", "--from", "2025-02-29"],
+        vec!["analytics", "series", "BTC", "--from", "2", "--to", "1"],
+        vec!["quantum", "LTCTEST"],
+        vec!["webhooks", "update", "w1", "--rule", "[]"],
+        vec!["webhooks", "update", "w1"],
+        vec!["webhooks", "delete", ".."],
+        vec!["buckets", "balance", "fund", "--members"],
+        vec!["buckets", "transactions", "fund", "--page", "2", "--csv"],
+        vec!["buckets", "transactions", "fund", "--page-size", "101"],
+    ] {
+        sochain(&m, &config())
+            .env("SOCHAIN_API_KEY", KEY)
+            .args(args)
+            .assert()
+            .code(2);
+    }
+    sochain(&m, &config())
+        .args(["exposure-batch", "btc", "-"])
+        .write_stdin(format!("{ADDR}\n").repeat(51))
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("50"));
+    for args in [
+        vec!["buckets", "list"],
+        vec!["webhooks", "list"],
+        vec!["exposure-batch", "BTC", ADDR],
+    ] {
+        sochain(&m, &config())
+            .args(args)
+            .assert()
+            .code(6)
+            .stderr(predicate::str::contains("auth login"));
+    }
+    assert!(m.paths().is_empty());
+}
+
+fn retry(status: u16, after: &str) -> Reply {
+    with_header(fail(status, "Busy."), "retry-after", after)
+}
+
+#[test]
+fn only_read_operations_retry_with_separate_budgets() {
+    let m = mock(vec![
+        retry(503, "0"),
+        retry(429, "0"),
+        retry(503, "0"),
+        retry(429, "0"),
+        retry(429, "0"),
+        ok(json!({"results":[]})),
+    ]);
+    sochain(&m, &config())
+        .env("SOCHAIN_API_KEY", KEY)
+        .args(["key-exposure-batch", "btc", "-", "--json"])
+        .write_stdin(format!("{ADDR}\n\n{OTHER}\r\n"))
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(m.paths().len(), 6);
+    for i in 0..6 {
+        assert_eq!(
+            m.request(i).body,
+            Some(json!({"network":"BTC","addresses":[ADDR,OTHER]}))
+        );
+    }
+    for (status, code) in [(503, 4), (429, 5)] {
+        for args in [
+            vec!["webhooks", "test", "w1"],
+            vec!["webhooks", "update", "w1", "--status", "paused"],
+            vec!["buckets", "delete", "fund"],
+            vec!["buckets", "create", "BTC", "fund"],
+        ] {
+            let m = mock(vec![retry(status, "0"), ok(json!({}))]);
+            sochain(&m, &config())
+                .env("SOCHAIN_API_KEY", KEY)
+                .args(args)
+                .assert()
+                .code(code);
+            assert_eq!(m.paths().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn busy_waits_are_bounded() {
+    for (wait, count) in [
+        ("0", 3),
+        ("6", 1),
+        ("garbage", 1),
+        ("18446744073709551616", 1),
+    ] {
+        let m = mock(vec![
+            retry(503, wait),
+            retry(503, wait),
+            retry(503, wait),
+            ok(json!({})),
+        ]);
+        sochain(&m, &config())
+            .args(["quantum", "BTC", "--json"])
+            .timeout(std::time::Duration::from_secs(3))
+            .assert()
+            .code(4);
+        assert_eq!(m.paths().len(), count);
+    }
+}
+
+#[test]
+fn schema_lists_reports_and_all_webhook_events() {
+    let m = mock(vec![]);
+    let result = sochain(&m, &config()).arg("schema").assert().success();
+    let v: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let commands = v["commands"].as_object().unwrap();
+    for (prefix, count) in [("analytics ", 4), ("buckets ", 13), ("webhooks ", 11)] {
+        assert_eq!(
+            commands.keys().filter(|k| k.starts_with(prefix)).count(),
+            count
+        );
+    }
+    let (_, create) = commands
+        .iter()
+        .find(|(k, _)| k.starts_with("webhooks create "))
+        .unwrap();
+    assert_eq!(create["events"].as_array().unwrap().len(), 11);
+    for alias in [
+        "safety",
+        "risk",
+        "hygiene",
+        "exposure-batch",
+        "quantum",
+        "pq",
+    ] {
+        assert!(commands.values().any(|v| {
+            v["aliases"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|item| item == alias))
+        }));
+    }
+}
+
+#[test]
+fn redirects_only_follow_same_origin_reads() {
+    let m = mock(vec![
+        with_header(
+            fail(307, "Moved"),
+            "location",
+            "/api/v3/best_block_hash/BTC",
+        ),
+        ok(json!({"hash":HASH})),
+    ]);
+    sochain(&m, &config())
+        .args(["best-block-hash", "BTC"])
+        .assert()
+        .success();
+    assert_eq!(m.paths().len(), 2);
+    let m = mock(vec![
+        with_header(fail(307, "Moved"), "location", "/api/v3/webhooks/w1/test"),
+        ok(json!({"queued":true})),
+    ]);
+    sochain(&m, &config())
+        .env("SOCHAIN_API_KEY", KEY)
+        .args(["webhooks", "test", "w1"])
+        .assert()
+        .failure();
+    assert_eq!(m.paths().len(), 1);
+}
+
+#[test]
+fn bulk_rejects_recovery_words_even_between_public_addresses() {
+    let m = mock(vec![ok(json!({}))]);
+    let input = format!("{ADDR}\n{}{OTHER}\n", "abandon\n".repeat(12));
+    sochain(&m, &config())
+        .env("SOCHAIN_API_KEY", KEY)
+        .args(["exposure-batch", "BTC", "-"])
+        .write_stdin(input)
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("recovery phrase"));
+    assert!(m.paths().is_empty());
+}
+
+#[test]
+fn webhook_event_types_and_rule_replacement() {
+    let url = "https://example.org/events";
+    for event in [
+        "address.key_exposed",
+        "block.new",
+        "fees.below",
+        "fees.above",
+        "signal.state_changed",
+        "anomaly.triggered",
+        "mining.concentration",
+    ] {
+        let mut args = vec![
+            "webhooks",
+            "create",
+            "--type",
+            event,
+            "--network",
+            "BTC",
+            "--url",
+            url,
+        ];
+        let mut body = json!({"type":event,"network":"BTC","url":url});
+        match event {
+            "address.key_exposed" => {
+                args.extend(["--addresses", ADDR]);
+                body["addresses"] = json!([ADDR]);
+            }
+            "block.new" => {}
+            "fees.below" | "fees.above" => {
+                args.extend(["--threshold", "1.25"]);
+                body["threshold"] = json!(1.25);
+            }
+            _ => {
+                args.extend(["--rule", r#"{"window":"7d"}"#]);
+                body["rule"] = json!({"window":"7d"});
+            }
+        }
+        operation(
+            &args,
+            "POST",
+            "webhooks",
+            Some(body),
+            json!({"id":"w1","type":event,"secret":"signing-value"}),
+            event,
+        );
+    }
+    operation(
+        &["webhooks", "update", "w1", "--rule", r#"{"window":"1d"}"#],
+        "PATCH",
+        "webhooks/w1",
+        Some(json!({"rule":{"window":"1d"}})),
+        json!({"id":"w1","rule":{"window":"1d"},"secret":"signing-value"}),
+        "1d",
+    );
 }

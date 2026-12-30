@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Checks the SoChain OpenAPI description against what the CLI relies on:
 
-1. every endpoint the CLI calls is still a GET in the spec, and
+1. the HTTP methods, paths and parameters used by the CLI still exist, and
 2. every field the text output requires (the non-Option fields of
-   src/model.rs) is still present and never null.
+   src/model.rs) is still present and never null. New reports check required
+   response fields, allowing nullable values and future additions.
 
 Keep the lists below in step with src/commands.rs and src/model.rs.
 Usage: check-api-contract.py [spec.json]  (default: the live spec)
@@ -15,7 +16,7 @@ import urllib.request
 
 SPEC_URL = "https://sochain.com/api/v3/openapi.json"
 
-ENDPOINTS = [
+LEGACY_GET = [
     "/balance/{network}/{address}",
     "/address_summary/{network}/{address}",
     "/transactions/{network}/{address}/{page}",
@@ -40,6 +41,80 @@ ENDPOINTS = [
     "/charts/{network}/{series}/{interval}",
     "/account_info",
 ]
+
+# Response data fields guaranteed across every successful JSON variant.
+# Analytics declares only an object, so check its envelope, parameters and
+# CSV support here. Integration tests cover the actual rows.
+REPORTS = {
+    ("GET", "/address_safety/{network}/{address}"): "network address sender verdict warnings exposure activity entity poisoning",
+    ("GET", "/analytics/{network}/anomalies"): "",
+    ("GET", "/analytics/{network}/overview"): "",
+    ("GET", "/analytics/{network}/series"): "",
+    ("GET", "/analytics/{network}/signals"): "",
+    ("GET", "/buckets"): "buckets",
+    ("POST", "/buckets"): "bucket network num_addresses version",
+    ("GET", "/buckets/{bucket}"): "bucket network num_addresses version",
+    ("DELETE", "/buckets/{bucket}"): "bucket deleted",
+    ("POST", "/buckets/{bucket}/addresses"): "bucket version added already_member rejected",
+    ("DELETE", "/buckets/{bucket}/addresses"): "bucket version removed not_member",
+    ("GET", "/buckets/{bucket}/addresses"): "addresses",
+    ("GET", "/buckets/{bucket}/addresses/{page}"): "addresses",
+    ("GET", "/buckets/{bucket}/balance"): "bucket network num_addresses confirmed",
+    ("GET", "/buckets/{bucket}/exposure"): "bucket network version as_of rules_version summary exposed_funded",
+    ("GET", "/buckets/{bucket}/summary"): "bucket num_addresses txs_sent txs_received txs_total confirmed_balance unconfirmed_balance confirmed_received funded_addresses version",
+    ("GET", "/buckets/{bucket}/transactions"): "transactions",
+    ("GET", "/buckets/{bucket}/transactions/{page}"): "transactions",
+    ("GET", "/buckets/{bucket}/unspent_outputs"): "outputs",
+    ("GET", "/buckets/{bucket}/unspent_outputs/{page}"): "outputs",
+    ("GET", "/buckets/{bucket}/utxo_hygiene"): "bucket version as_of network verdict warnings poisoning_check summary flagged_utxos flags_truncated",
+    ("POST", "/key_exposure/batch"): "network results summary",
+    ("GET", "/key_exposure/{network}/{address}"): "network address status exposed has_balance post_quantum label script_type summary balance txs_received txs_sent",
+    ("GET", "/pq/{network}/transactions"): "network total_txs filtered_total verified_count consensus_enforced_count unspent_locks_count unspent_locked_value by_scheme by_status page limit transactions",
+    ("GET", "/quantum_exposure/{network}"): "network as_of price_usd supply buckets deltas privacy_pools pq_transactions",
+    ("GET", "/transaction_risk/{network}/{txid}"): "network txid status confirmations block_height transaction_available replaced_by replaced_by_status replaced_by_height replaced_ancestor removed_at risk_level factors rbf_signaling projection fee outputs_summary",
+    ("GET", "/utxo_hygiene/{network}/{address}"): "address network verdict warnings poisoning_check summary flagged_utxos flags_truncated",
+    ("GET", "/webhooks"): "webhooks",
+    ("POST", "/webhooks"): "id type network url",
+    ("GET", "/webhooks/{id}"): "id type network url",
+    ("PATCH", "/webhooks/{id}"): "id type network url",
+    ("DELETE", "/webhooks/{id}"): "id deleted",
+    ("POST", "/webhooks/{id}/addresses"): "id added num_addresses",
+    ("DELETE", "/webhooks/{id}/addresses"): "id removed",
+    ("GET", "/webhooks/{id}/deliveries"): "id deliveries",
+    ("POST", "/webhooks/{id}/test"): "id queued",
+    ("POST", "/webhooks/{id}/transactions"): "id added",
+    ("POST", "/webhooks/{id}/verify"): "id type network url",
+}
+
+QUERY = {
+    ("GET", "/address_safety/{network}/{address}"): "sender",
+    ("GET", "/analytics/{network}/anomalies"): "window limit format",
+    ("GET", "/analytics/{network}/overview"): "format",
+    ("GET", "/analytics/{network}/series"): "metrics index from to format",
+    ("GET", "/analytics/{network}/signals"): "clock family state limit format",
+    ("GET", "/buckets/{bucket}/balance"): "height time members",
+    ("GET", "/buckets/{bucket}/exposure"): "limit",
+    ("GET", "/buckets/{bucket}/transactions"): "from_height to_height from_time to_time direction unconfirmed page_size cursor format currency",
+    ("GET", "/buckets/{bucket}/transactions/{page}"): "currency",
+    ("GET", "/buckets/{bucket}/utxo_hygiene"): "limit",
+    ("GET", "/key_exposure/{network}/{address}"): "prefer",
+    ("GET", "/pq/{network}/transactions"): "filter scheme status unspent page limit",
+    ("GET", "/utxo_hygiene/{network}/{address}"): "limit",
+    ("GET", "/webhooks"): "limit cursor",
+}
+
+# Required and optional JSON body properties sent by the CLI.
+BODIES = {
+    ("POST", "/buckets"): ("name network", ""),
+    ("POST", "/buckets/{bucket}/addresses"): ("addresses", ""),
+    ("DELETE", "/buckets/{bucket}/addresses"): ("addresses", ""),
+    ("POST", "/key_exposure/batch"): ("network addresses", "prefer"),
+    ("POST", "/webhooks"): ("type url", "network bucket addresses transactions notify_at label threshold rule"),
+    ("PATCH", "/webhooks/{id}"): ("", "url status label notify_at threshold rule"),
+    ("POST", "/webhooks/{id}/addresses"): ("addresses", ""),
+    ("DELETE", "/webhooks/{id}/addresses"): ("addresses", ""),
+    ("POST", "/webhooks/{id}/transactions"): ("transactions", ""),
+}
 
 # (component schema, path to an object inside it, fields the CLI requires)
 REQUIRED = [
@@ -121,9 +196,58 @@ def main():
 
     problems = []
     paths = spec.get("paths", {})
-    for endpoint in ENDPOINTS:
-        if "get" not in paths.get(endpoint, {}):
-            problems.append(f"GET {endpoint} is not in the spec")
+    endpoints = {("GET", path) for path in LEGACY_GET} | REPORTS.keys()
+    for key in sorted(endpoints):
+        method, path = key
+        label = f"{method} {path}"
+        op = paths.get(path, {}).get(method.lower())
+        if not op:
+            problems.append(f"{label} is not in the spec")
+            continue
+        if key not in REPORTS:
+            continue
+
+        params = [res(p) for p in op.get("parameters", [])]
+        names = {p["name"] for p in params if p["in"] == "query"}
+        for name in QUERY.get(key, "").split():
+            if name not in names:
+                problems.append(f"{label} no longer takes {name}")
+
+        if key in BODIES:
+            content = res(op.get("requestBody", {})).get("content", {})
+            body = merge(content.get("application/json", {}).get("schema", {}))
+            required, optional = BODIES[key]
+            for field in required.split() + optional.split():
+                if field not in body.get("properties", {}):
+                    problems.append(f"{label} body is missing {field}")
+            if set(body.get("required", [])) != set(required.split()):
+                problems.append(f"{label} required request fields changed")
+
+            if key == ("POST", "/webhooks"):
+                events = res(body.get("properties", {}).get("type", {})).get("enum", [])
+                supported = {
+                    "address.transaction", "address.poisoning", "address.key_exposed",
+                    "transaction.confirmation", "block.new", "fees.below", "fees.above",
+                    "metric.crossed", "signal.state_changed", "anomaly.triggered",
+                    "mining.concentration",
+                }
+                for event in sorted(supported.difference(events)):
+                    problems.append(f"{label} no longer supports {event}")
+
+        content = res(op.get("responses", {}).get("200", {})).get("content", {})
+        if "format" in QUERY.get(key, "").split() and "text/csv" not in content:
+            problems.append(f"{label} no longer provides CSV")
+        envelope = merge(content.get("application/json", {}).get("schema", {}))
+        props = envelope.get("properties", {})
+        for field in ("status", "data"):
+            if field not in props or field not in envelope.get("required", []):
+                problems.append(f"{label} no longer guarantees {field}")
+        data = res(props.get("data", {}))
+        for variant in data.get("oneOf", data.get("anyOf", [data])):
+            node = merge(variant)
+            for field in REPORTS[key].split():
+                if field not in node.get("properties", {}) or field not in node.get("required", []):
+                    problems.append(f"{label} no longer guarantees data.{field}")
 
     schemas = spec.get("components", {}).get("schemas", {})
     for name, inner, fields in REQUIRED:
@@ -150,7 +274,8 @@ def main():
         for p in problems:
             print(f"  - {p}")
         sys.exit(1)
-    print(f"ok: {len(ENDPOINTS)} endpoints and {sum(len(f) for _, _, f in REQUIRED)} fields")
+    fields = sum(len(f) for _, _, f in REQUIRED) + sum(len(f.split()) for f in REPORTS.values())
+    print(f"ok: {len(endpoints)} endpoints and {fields} fields")
 
 
 if __name__ == "__main__":

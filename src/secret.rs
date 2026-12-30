@@ -22,8 +22,28 @@ pub fn refuse_secrets(input: &str) -> Result<()> {
 }
 
 pub fn looks_secret(input: &str) -> bool {
-    let s = input.trim();
-    is_wif(s) || is_extended_private_key(s) || is_zcash_spending_key(s) || is_recovery_phrase(s)
+    let tokens = input.split(|c: char| c.is_whitespace() || c == ',');
+    let mut consecutive = 0;
+    for token in tokens {
+        if is_wif(token) || is_extended_private_key(token) || is_zcash_spending_key(token) {
+            return true;
+        }
+        // Look for 12 consecutive recovery words even if a bulk request
+        // also contains valid addresses. Ignore commas and numbering.
+        let word = token.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')');
+        if word.is_empty() {
+            continue;
+        }
+        if (3..=8).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase()) {
+            consecutive += 1;
+            if consecutive == 12 {
+                return true;
+            }
+        } else {
+            consecutive = 0;
+        }
+    }
+    false
 }
 
 fn is_base58(s: &str) -> bool {
@@ -55,18 +75,57 @@ fn is_zcash_spending_key(s: &str) -> bool {
     s.to_ascii_lowercase().starts_with("secret-extended-key-")
 }
 
-/// 12 to 24 short lowercase words, the shape of a BIP39 recovery phrase.
-/// Commas and numbering ("1. word 2. word", "1) word") are ignored.
-fn is_recovery_phrase(s: &str) -> bool {
-    let words: Vec<&str> = s
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    (12..=24).contains(&words.len())
-        && words
-            .iter()
-            .all(|w| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()))
+/// Read a complete bulk request before sending anything. Check both the
+/// original lines and individual entries, including phrases split across args.
+pub fn public_list(inputs: &[String], max: usize) -> Result<Vec<String>> {
+    use std::io::BufRead;
+
+    let mut entries = vec![];
+    let mut push = |line: &str| -> Result<()> {
+        refuse_secrets(line)?;
+        for part in line.split(',') {
+            let item = part.trim();
+            refuse_secrets(item)?;
+            if item.is_empty()
+                || item.contains(char::is_whitespace)
+                || item.contains(char::is_control)
+            {
+                return Err(CliError::BadInput(
+                    "expected one address or transaction ID per entry".into(),
+                ));
+            }
+            if entries.len() >= max {
+                return Err(CliError::BadInput(format!(
+                    "send at most {max} entries per request"
+                )));
+            }
+            entries.push(item.to_owned());
+        }
+        Ok(())
+    };
+    let mut read_stdin = false;
+    for input in inputs {
+        if input == "-" {
+            if read_stdin {
+                return Err(CliError::BadInput("use - for stdin only once".into()));
+            }
+            read_stdin = true;
+            for line in std::io::stdin().lock().lines() {
+                let line =
+                    line.map_err(|e| CliError::BadInput(format!("could not read stdin: {e}")))?;
+                if !line.trim().is_empty() {
+                    push(&line)?;
+                }
+            }
+        } else {
+            push(input)?;
+        }
+    }
+    if entries.is_empty() {
+        return Err(CliError::BadInput("expected at least one entry".into()));
+    }
+    refuse_secrets(&entries.join(" "))?;
+    Ok(entries)
 }
 
 #[cfg(test)]

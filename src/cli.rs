@@ -13,11 +13,11 @@ use crate::network::Network;
     version,
     about = "Bitcoin, Litecoin, Dogecoin and Zcash blockchain data from your terminal, via SoChain",
     long_about = "Bitcoin, Litecoin, Dogecoin and Zcash blockchain data from your terminal, via SoChain.\n\n\
-        Every lookup names its network first: BTC, LTC, DOGE, ZEC, or a testnet (BTCTEST, \
+        Network codes: BTC, LTC, DOGE, ZEC, or a testnet (BTCTEST, \
         LTCTEST, DOGETEST, ZECTEST), in any case.\n\n\
         Output is plain English by default. Pass --json (or set SOCHAIN_JSON=1) for the \
         API's JSON reply, unchanged; errors are then JSON on stderr.\n\n\
-        Lookups work without an API key (at least 2,500 a day per IP address). With a key, your \
+        Most lookups work without an API key (at least 2,500 a day per IP address). With a key, your \
         plan's limits apply: run `sochain auth login`, or set SOCHAIN_API_KEY.\n\n\
         Exit codes: 0 ok, 1 other error, 2 bad input, 3 not found, 4 SoChain unavailable, \
         5 rate limited, 6 API key missing, invalid or not allowed.",
@@ -285,6 +285,21 @@ pub enum Command {
         limit: u32,
     },
 
+    /// On-chain metrics, anomalies and signals (mainnets only)
+    #[command(subcommand)]
+    Analytics(crate::analytics::Analytics),
+
+    #[command(flatten)]
+    Security(crate::security::Security),
+
+    /// Manage address groups and query their totals (API key required)
+    #[command(subcommand)]
+    Buckets(crate::buckets::Buckets),
+
+    /// Manage event notifications (API key required)
+    #[command(subcommand)]
+    Webhooks(crate::webhooks::Webhooks),
+
     /// Key exposure: whether an address shows its public key on-chain (mainnet BTC, LTC, DOGE, ZEC)
     #[command(
         visible_alias = "exposure",
@@ -294,8 +309,8 @@ pub enum Command {
             sochain exposure LTC <address> --json"
     )]
     KeyExposure {
-        #[arg(ignore_case = true)]
-        network: Network,
+        #[command(flatten)]
+        target: ExposureNetwork,
         address: String,
     },
 
@@ -355,6 +370,41 @@ pub enum Command {
 
     /// Print a usage guide for scripts and AI agents
     Guide,
+}
+
+impl Command {
+    pub fn csv(&self) -> bool {
+        match self {
+            Self::Analytics(cmd) => cmd.csv(),
+            Self::Transactions { filters, .. }
+            | Self::Buckets(crate::buckets::Buckets::Transactions { filters, .. }) => filters.csv,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ExposureNetwork {
+    #[arg(ignore_case = true, value_parser = ["BTC", "LTC", "DOGE", "ZEC", "AUTO"])]
+    pub network: String,
+    /// Break ties for ambiguous addresses with AUTO
+    #[arg(long, ignore_case = true, value_parser = ["BTC", "LTC"])]
+    pub prefer: Option<String>,
+}
+
+impl ExposureNetwork {
+    pub fn resolve(&self) -> crate::error::Result<(String, Option<String>)> {
+        let network = self.network.to_ascii_uppercase();
+        if self.prefer.is_some() && network != "AUTO" {
+            return Err(crate::error::CliError::BadInput(
+                "--prefer requires AUTO".into(),
+            ));
+        }
+        Ok((
+            network,
+            self.prefer.as_ref().map(|s| s.to_ascii_uppercase()),
+        ))
+    }
 }
 
 #[derive(Debug, clap::Args)]
