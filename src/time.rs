@@ -70,6 +70,55 @@ pub fn parse_unix_or_date(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400)
 }
 
+/// Analytics takes integer seconds. Dates denote inclusive UTC day
+/// boundaries. Explicit offsets and fractional seconds apply only to
+/// RFC 3339 timestamps, which are rounded down to the enclosing second.
+pub fn parse_unix_date_or_rfc3339(s: &str, end_of_day: bool) -> Option<i64> {
+    let s = s.trim();
+    if !s.is_ascii() || s.bytes().take(10).any(|b| !b.is_ascii_digit() && b != b'-') {
+        return None;
+    }
+    if let Some(ts) = parse_unix_or_date(s) {
+        return Some(if end_of_day && s.contains('-') {
+            ts + 86_399
+        } else {
+            ts
+        });
+    }
+    let (date, clock) = s.split_once(['T', 't'])?;
+    if date.len() != 10 || !date.contains('-') {
+        return None;
+    }
+    let day = parse_unix_or_date(date)?;
+    let number = |s: &str, max: i64| {
+        if s.len() != 2 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<i64>().ok().filter(|&n| n <= max)
+    };
+    let (clock, offset) = if let Some(clock) = clock.strip_suffix(['Z', 'z']) {
+        (clock, 0)
+    } else {
+        let i = clock.find(['+', '-'])?;
+        let (hh, mm) = clock[i + 1..].split_once(':')?;
+        let sign = if clock.as_bytes()[i] == b'-' { -1 } else { 1 };
+        (
+            &clock[..i],
+            sign * (number(hh, 23)? * 3600 + number(mm, 59)? * 60),
+        )
+    };
+    let clock = match clock.split_once('.') {
+        Some((clock, frac)) if !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()) => {
+            clock
+        }
+        Some(_) => return None,
+        None => clock,
+    };
+    let (hh, rest) = clock.split_once(':')?;
+    let (mm, ss) = rest.split_once(':')?;
+    Some(day + number(hh, 23)? * 3600 + number(mm, 59)? * 60 + number(ss, 59)? - offset)
+}
+
 fn days_in_month(y: i64, m: u32) -> u32 {
     match m {
         2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
@@ -131,6 +180,27 @@ mod tests {
         assert_eq!(parse_unix_or_date("2023-02-29"), None);
         assert_eq!(parse_unix_or_date("2024-1-01"), None);
         assert_eq!(parse_unix_or_date("yesterday"), None);
+    }
+
+    #[test]
+    fn parses_analytics_bounds() {
+        let parse = parse_unix_date_or_rfc3339;
+        assert_eq!(parse("1970-01-01", true), Some(86399));
+        assert_eq!(parse("1970-01-01", false), Some(0));
+        assert_eq!(parse("1700000000", true), Some(1700000000));
+        assert_eq!(parse("1970-01-01T01:30:00.999+01:30", true), Some(0));
+        assert_eq!(parse("1970-01-01t00:00:00-08:00", false), Some(28800));
+        assert_eq!(parse("1970-01-01T01:00:00Z", true), Some(3600));
+        for bad in [
+            "2023-02-29",
+            "1970-01-01T12:00:00",
+            "1970-01-01T24:00:00Z",
+            "1970-01-01T00:00:00+00:60",
+            "1970-01-01T00:00:00.Z",
+            "😺",
+        ] {
+            assert_eq!(parse(bad, false), None);
+        }
     }
 
     #[test]

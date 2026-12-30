@@ -3,10 +3,10 @@
 use std::thread::sleep;
 use std::time::Duration;
 
-use reqwest::StatusCode;
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
-use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, RETRY_AFTER, WARNING};
+use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, LOCATION, RETRY_AFTER, WARNING};
+use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
 use crate::error::{CliError, Result};
@@ -19,6 +19,8 @@ pub const SITE: &str = "https://sochain.com";
 /// Retry-After the CLI will sit out before giving up.
 const RATE_LIMIT_RETRIES: u32 = 3;
 const MAX_RETRY_WAIT_SECS: u64 = 30;
+const BUSY_RETRIES: u32 = 2;
+const MAX_BUSY_WAIT_SECS: u64 = 5;
 
 pub struct Api {
     base: Url,
@@ -40,22 +42,11 @@ impl Api {
     pub fn new(timeout: Duration, key: Option<String>, notes: bool) -> Result<Api> {
         let base = Url::parse(&base_url())
             .map_err(|e| CliError::Other(format!("invalid API URL: {e}")))?;
-        // Follow redirects only within the same host, so neither a request
-        // nor the API key can be sent elsewhere.
-        let redirects = reqwest::redirect::Policy::custom(|attempt| {
-            let same_host = attempt
-                .previous()
-                .first()
-                .is_some_and(|first| first.host_str() == attempt.url().host_str());
-            if attempt.previous().len() > 5 || !same_host {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        });
         let http = Client::builder()
             .user_agent(concat!("sochain-cli/", env!("CARGO_PKG_VERSION")))
-            .redirect(redirects)
+            // A redirect or transport retry could replay an account change.
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(timeout)
             .build()
             .map_err(|e| CliError::Other(format!("could not start the HTTP client: {e}")))?;
@@ -70,7 +61,16 @@ impl Api {
 
     /// `/api/v3/<segments…>`, each segment percent-encoded so user input
     /// cannot change the path.
-    fn url(&self, segments: &[&str], query: &[(&str, String)]) -> Url {
+    fn url(&self, segments: &[&str], query: &[(&str, String)]) -> Result<Url> {
+        // URL normalization can silently drop a segment and change the resource.
+        if segments
+            .iter()
+            .any(|s| matches!(s.trim(), "" | "." | "..") || s.contains(char::is_control))
+        {
+            return Err(CliError::BadInput(
+                "invalid empty or unsafe path segment".into(),
+            ));
+        }
         let mut url = self.base.clone();
         url.path_segments_mut()
             .expect("API base URL has a path")
@@ -80,13 +80,49 @@ impl Api {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        url
+        Ok(url)
+    }
+
+    pub fn require_key(&self, command: &str) -> Result<()> {
+        if self.key.is_none() {
+            return Err(CliError::Unauthorized(format!(
+                "`sochain {command}` needs an API key: run `sochain auth login` or set SOCHAIN_API_KEY"
+            )));
+        }
+        Ok(())
     }
 
     /// GETs an endpoint and returns the whole success envelope
     /// (`{"status":"success","data":…}`).
     pub fn get(&self, segments: &[&str], query: &[(&str, String)]) -> Result<Value> {
-        let raw = self.fetch(&self.url(segments, query), "application/json")?;
+        self.json(Method::GET, self.url(segments, query)?, None, true)
+    }
+
+    pub fn post_json(
+        &self,
+        segments: &[&str],
+        body: Option<&Value>,
+        idempotent: bool,
+    ) -> Result<Value> {
+        self.json(Method::POST, self.url(segments, &[])?, body, idempotent)
+    }
+
+    pub fn patch_json(&self, segments: &[&str], body: &Value) -> Result<Value> {
+        self.json(Method::PATCH, self.url(segments, &[])?, Some(body), false)
+    }
+
+    pub fn delete_json(&self, segments: &[&str], body: Option<&Value>) -> Result<Value> {
+        self.json(Method::DELETE, self.url(segments, &[])?, body, false)
+    }
+
+    fn json(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        idempotent: bool,
+    ) -> Result<Value> {
+        let raw = self.fetch(method, &url, "application/json", body, idempotent)?;
         let body: Value = serde_json::from_slice(&raw.body).map_err(|_| not_api_data(200))?;
         if body["status"] != "success" {
             return Err(CliError::Other(
@@ -98,14 +134,26 @@ impl Api {
 
     /// GETs an endpoint that answers without the envelope (`/account_info`).
     pub fn get_plain(&self, segments: &[&str]) -> Result<Value> {
-        let raw = self.fetch(&self.url(segments, &[]), "application/json")?;
+        let raw = self.fetch(
+            Method::GET,
+            &self.url(segments, &[])?,
+            "application/json",
+            None,
+            true,
+        )?;
         serde_json::from_slice(&raw.body).map_err(|_| not_api_data(200))
     }
 
     /// GETs an endpoint as CSV, returning the body and the reply's headers
     /// (the next page is in `Link` and `X-Next-Cursor`).
     pub fn get_csv(&self, segments: &[&str], query: &[(&str, String)]) -> Result<Raw> {
-        self.fetch(&self.url(segments, query), "text/csv")
+        self.fetch(
+            Method::GET,
+            &self.url(segments, query)?,
+            "text/csv",
+            None,
+            true,
+        )
     }
 
     /// GETs a file from the site itself (not the JSON API), such as the
@@ -123,7 +171,7 @@ impl Api {
             }
             url
         };
-        let resp = self.send(&url, "*/*", false)?;
+        let resp = self.send(Method::GET, &url, "*/*", None, false)?;
         let status = resp.status();
         if !status.is_success() {
             return Err(match status {
@@ -147,49 +195,52 @@ impl Api {
         Ok(body.to_vec())
     }
 
-    /// Sends a GET, waiting out short rate limits, and maps failures to
-    /// errors with the API's own message where it gives one.
-    fn fetch(&self, url: &Url, accept: &str) -> Result<Raw> {
-        let mut attempt = 0;
+    /// Only reads can be replayed. Keep separate budgets for server load
+    /// and rate limits, even when the two statuses alternate.
+    fn fetch(
+        &self,
+        method: Method,
+        url: &Url,
+        accept: &str,
+        body: Option<&Value>,
+        idempotent: bool,
+    ) -> Result<Raw> {
+        let mut busy_left = BUSY_RETRIES;
+        let mut rate_left = RATE_LIMIT_RETRIES;
         let resp = loop {
-            let resp = self.send(url, accept, true)?;
-            // A 503 that says when to come back (SoChain is briefly busy) is
-            // waited out like a rate limit; one without Retry-After is not.
-            let busy = resp.status() == StatusCode::SERVICE_UNAVAILABLE;
-            if resp.status() != StatusCode::TOO_MANY_REQUESTS
-                && !(busy && retry_after(&resp).is_some())
-            {
-                break resp;
-            }
-            let wait = retry_after(&resp).unwrap_or(1);
-            attempt += 1;
-            if busy && (attempt > RATE_LIMIT_RETRIES || wait > MAX_RETRY_WAIT_SECS) {
-                break resp;
-            }
-            if attempt > RATE_LIMIT_RETRIES || wait > MAX_RETRY_WAIT_SECS {
-                let message = resp
-                    .json::<Value>()
-                    .ok()
-                    .and_then(|b| api_message(&b))
-                    .unwrap_or_else(|| "too many requests".into());
-                return Err(CliError::RateLimited {
-                    message: format!(
-                        "rate limited by SoChain: {}; try again in {}",
-                        message.trim_end_matches('.'),
-                        seconds(wait)
-                    ),
-                    retry_after_secs: wait,
-                });
-            }
-            self.note(&format!(
-                "{}; retrying in {}",
-                if busy {
-                    "SoChain is busy"
-                } else {
-                    "too many requests at once"
-                },
-                seconds(wait)
-            ));
+            let resp = self.send(method.clone(), url, accept, body, true)?;
+            let (reason, wait) = match resp.status() {
+                StatusCode::SERVICE_UNAVAILABLE if idempotent && busy_left > 0 => {
+                    let Some(wait) = retry_after(&resp).filter(|&s| s <= MAX_BUSY_WAIT_SECS) else {
+                        break resp;
+                    };
+                    busy_left -= 1;
+                    ("SoChain is busy", wait)
+                }
+                StatusCode::TOO_MANY_REQUESTS => {
+                    let wait = retry_after(&resp).unwrap_or(1);
+                    if !idempotent || rate_left == 0 || wait > MAX_RETRY_WAIT_SECS {
+                        let message = resp
+                            .json::<Value>()
+                            .ok()
+                            .and_then(|b| api_message(&b))
+                            .unwrap_or_else(|| "too many requests".into());
+                        return Err(CliError::RateLimited {
+                            message: format!(
+                                "rate limited by SoChain: {}; try again in {}",
+                                message.trim_end_matches('.'),
+                                seconds(wait)
+                            ),
+                            retry_after_secs: wait,
+                        });
+                    }
+                    rate_left -= 1;
+                    ("too many requests at once", wait)
+                }
+                _ => break resp,
+            };
+            drop(resp);
+            self.note(&format!("{reason}; retrying in {}", seconds(wait)));
             sleep(Duration::from_secs(wait));
         };
         let status = resp.status();
@@ -218,13 +269,18 @@ impl Api {
                 let message = message.unwrap_or_else(|| {
                     format!("SoChain refused the request (HTTP {})", status.as_u16())
                 });
-                CliError::Unauthorized(if self.key.is_some() {
-                    message
-                } else {
-                    format!(
-                        "{message} This needs an API key: run `sochain auth login` or set SOCHAIN_API_KEY."
-                    )
-                })
+                CliError::Unauthorized(
+                    if self.key.is_some()
+                        || (status == StatusCode::FORBIDDEN
+                            && message.to_ascii_lowercase().contains("api key"))
+                    {
+                        message
+                    } else {
+                        format!(
+                            "{message} This needs an API key: run `sochain auth login` or set SOCHAIN_API_KEY."
+                        )
+                    },
+                )
             }
             s if is_unavailable(s) => CliError::Unavailable(message.unwrap_or_else(|| {
                 format!(
@@ -239,12 +295,53 @@ impl Api {
         })
     }
 
-    fn send(&self, url: &Url, accept: &str, with_key: bool) -> Result<Response> {
+    fn send(
+        &self,
+        method: Method,
+        url: &Url,
+        accept: &str,
+        body: Option<&Value>,
+        with_key: bool,
+    ) -> Result<Response> {
+        let mut resp = self.send_once(method.clone(), url, accept, body, with_key)?;
+        // Preserve same-origin GET redirects, including site files. Never
+        // replay a write or forward credentials to another port or scheme.
+        if method == Method::GET {
+            for _ in 0..5 {
+                if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                    break;
+                }
+                let Some(next) = resp
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| resp.url().join(s).ok())
+                    .filter(|u| u.origin() == url.origin())
+                else {
+                    break;
+                };
+                resp = self.send_once(Method::GET, &next, accept, None, with_key)?;
+            }
+        }
+        Ok(resp)
+    }
+
+    fn send_once(
+        &self,
+        method: Method,
+        url: &Url,
+        accept: &str,
+        body: Option<&Value>,
+        with_key: bool,
+    ) -> Result<Response> {
         let mut req = self
             .http
-            .get(url.clone())
+            .request(method, url.clone())
             .timeout(self.timeout)
             .header(ACCEPT, accept);
+        if let Some(value) = body {
+            req = req.json(value);
+        }
         if let (true, Some(key)) = (with_key, &self.key) {
             let mut value = HeaderValue::from_str(key).map_err(|_| {
                 CliError::BadInput("the API key has characters a key can't have".into())
@@ -293,13 +390,12 @@ fn is_unavailable(s: StatusCode) -> bool {
 
 /// Seconds from a Retry-After header in its delay form.
 fn retry_after(resp: &Response) -> Option<u64> {
-    resp.headers()
-        .get(RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    let value = resp.headers().get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        value.parse().ok()
+    } else {
+        None
+    }
 }
 
 /// `1 second`, `45 seconds`, `3 h 20 min`.

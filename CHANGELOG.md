@@ -10,6 +10,30 @@ names, environment variables, exit codes, error codes, and the shape of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- Mainnet analytics overview, metric series, anomalies and signals with
+  UTC time ranges and server CSV export.
+- Address safety, transaction risk, UTXO hygiene, quantum exposure,
+  post-quantum transaction lists, batch key exposure and signature audits
+  (`signature-audit tx` and `signature-audit address`). Single and batch
+  exposure accept `AUTO` and `--prefer`.
+- API-key authenticated buckets, merged history and webhook management
+  for all 11 event types. Bulk inputs accept stdin.
+
+### Changed
+
+- Read requests retry busy responses twice at most, waiting up to five
+  seconds each time. Rate limits retain their own retry budget.
+  Account changes are never replayed automatically.
+
+### Fixed
+
+- Keyless HTTP 403 errors that mention an API key no longer repeat the hint.
+- CSV output preserves the server's line endings.
+
 ## [0.1.6] - 2026-12-07
 
 Publishes what 0.1.5 contains: the 0.1.5 release build stopped before
@@ -94,7 +118,8 @@ anything was published, because GitHub retired a macOS runner it used.
 - `skill` and `mcp` to set up AI agents.
 - `schema` and `guide` for scripts and agents.
 
-[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/BlockIo/sochain-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BlockIo/sochain-cli/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/BlockIo/sochain-cli/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/BlockIo/sochain-cli/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/BlockIo/sochain-cli/compare/v0.1.3...v0.1.4

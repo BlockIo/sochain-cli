@@ -35,7 +35,6 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let json = cli.json;
     let timeout = Duration::from_secs(cli.timeout);
     let make_api = |key: Option<String>| Api::new(timeout, key, !json);
-    // Lookups use the key when there is one; they work without it too.
     let api = || make_api(auth::resolve()?.map(|(key, _)| key));
     let currency = cli.currency.as_deref();
     let cur = || -> Vec<(&str, String)> {
@@ -257,9 +256,16 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 show_counterparties(out, network, d)
             })
         }
-        Command::KeyExposure { network, address } => {
-            let env = lookup(&["key_exposure", network.code(), &address], &[])?;
-            emit(out, json, &env, |out, d| show_key_exposure(out, network, d))
+        Command::Analytics(cmd) => cmd.run(&api()?, json, out),
+        Command::Security(cmd) => cmd.run(&api()?, json, out),
+        Command::Buckets(cmd) => cmd.run(&api()?, currency, json, out),
+        Command::Webhooks(cmd) => cmd.run(&api()?, json, out),
+        Command::KeyExposure { target, address } => {
+            let (network, prefer) = target.resolve()?;
+            let query = options([("prefer", prefer)]);
+            let env = lookup(&["key_exposure", &network, &address], &query)?;
+            let unit = env["data"]["network"].as_str().unwrap_or(&network);
+            emit(out, json, &env, |out, d| show_key_exposure(out, unit, d))
         }
         Command::Chart {
             network,
@@ -407,7 +413,7 @@ fn emit<T: DeserializeOwned>(
     show(out, data(envelope)?)
 }
 
-fn print_json(out: &mut dyn Write, v: &Value) -> Result<()> {
+pub fn print_json(out: &mut dyn Write, v: &Value) -> Result<()> {
     serde_json::to_writer_pretty(&mut *out, v)
         .map_err(|e| CliError::Other(format!("could not write output: {e}")))?;
     writeln!(out)?;
@@ -481,6 +487,34 @@ fn show_summary(out: &mut dyn Write, n: Network, address: &str, s: AddressSummar
     Ok(())
 }
 
+pub fn options<const N: usize>(
+    values: [(&'static str, Option<String>); N],
+) -> Vec<(&'static str, String)> {
+    values
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|s| (k, s)))
+        .collect()
+}
+
+pub fn history_query(f: &HistoryFilters) -> Result<Vec<(&'static str, String)>> {
+    if !f.csv && f.page_size.is_some_and(|s| s > 100) {
+        return Err(CliError::BadInput(
+            "--page-size is at most 100, or 500 with --csv".into(),
+        ));
+    }
+    Ok(options([
+        ("from_height", f.from_height.map(|v| v.to_string())),
+        ("to_height", f.to_height.map(|v| v.to_string())),
+        ("from_time", f.from_time.clone()),
+        ("to_time", f.to_time.clone()),
+        ("direction", f.direction.as_ref().map(value_name)),
+        ("unconfirmed", f.unconfirmed.as_ref().map(value_name)),
+        ("page_size", f.page_size.map(|v| v.to_string())),
+        ("cursor", f.cursor.clone()),
+        ("format", f.csv.then(|| "csv".into())),
+    ]))
+}
+
 fn transactions(
     api: &Api,
     n: Network,
@@ -522,20 +556,9 @@ fn transactions(
             Ok(())
         });
     }
-    let optional = [
-        ("from_height", f.from_height.map(|v| v.to_string())),
-        ("to_height", f.to_height.map(|v| v.to_string())),
-        ("from_time", f.from_time.clone()),
-        ("to_time", f.to_time.clone()),
-        ("direction", f.direction.as_ref().map(value_name)),
-        ("unconfirmed", f.unconfirmed.as_ref().map(value_name)),
-        ("page_size", f.page_size.map(|v| v.to_string())),
-        ("cursor", f.cursor.clone()),
-    ];
-    query.extend(optional.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))));
+    query.extend(history_query(f)?);
     let segments = ["transactions", n.code(), address];
     if f.csv {
-        query.push(("format", "csv".into()));
         let raw = api.get_csv(&segments, &query)?;
         out.write_all(&raw.body)?;
         let next = raw
@@ -551,11 +574,6 @@ fn transactions(
             );
         }
         return Ok(());
-    }
-    if f.page_size.is_some_and(|s| s > 100) {
-        return Err(CliError::BadInput(
-            "--page-size is at most 100, or 500 with --csv".into(),
-        ));
     }
     let env = api.get(&segments, &query)?;
     emit(out, json, &env, |out, d: AddressTransactions| {
@@ -1081,7 +1099,7 @@ fn show_balance_history(
     Ok(())
 }
 
-fn show_key_exposure(out: &mut dyn Write, n: Network, k: KeyExposure) -> Result<()> {
+fn show_key_exposure(out: &mut dyn Write, n: &str, k: KeyExposure) -> Result<()> {
     writeln!(out, "{}", k.address)?;
     let verdict = if k.exposed {
         "public key exposed on-chain"
@@ -1493,6 +1511,87 @@ fn format_number(v: f64) -> String {
         let s = format!("{v:.4}");
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+}
+
+/// Human-readable scalar or short list, preserving null gaps and exact amount strings.
+pub fn cell(v: &Value) -> String {
+    match v {
+        Value::Null => "—".into(),
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(cell).collect::<Vec<_>>().join(", "),
+        Value::Object(o) => o
+            .iter()
+            .filter(|(k, v)| !k.eq_ignore_ascii_case("secret") && !v.is_null())
+            .map(|(k, v)| format!("{} {}", k.replace('_', " "), cell(v)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => v.to_string(),
+    }
+}
+
+fn field<'a>(row: &'a Value, path: &str) -> &'a Value {
+    path.split('.').fold(row, |v, k| &v[k])
+}
+
+/// Use an explicit field list so new response fields don't change text output.
+pub fn details(out: &mut dyn Write, data: &Value, fields: &str) -> Result<()> {
+    for key in fields.split_whitespace() {
+        let value = field(data, key);
+        if !value.is_null() {
+            writeln!(out, "{}: {}", key.replace(['_', '.'], " "), cell(value))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn table(out: &mut dyn Write, rows: &Value, fields: &str) -> Result<()> {
+    let Some(rows) = rows.as_array() else {
+        return Ok(());
+    };
+    if rows.is_empty() {
+        writeln!(out, "No rows.")?;
+        return Ok(());
+    }
+    let columns: Vec<_> = fields
+        .split_whitespace()
+        .filter(|k| rows.iter().any(|r| !field(r, k).is_null()))
+        .collect();
+    if columns.is_empty() {
+        for row in rows {
+            writeln!(out, "{}", cell(row))?;
+        }
+        return Ok(());
+    }
+    let mut widths: Vec<_> = columns.iter().map(|k| k.len()).collect();
+    let mut lines = vec![
+        columns
+            .iter()
+            .map(|k| k.replace('_', " "))
+            .collect::<Vec<_>>(),
+    ];
+    for row in rows {
+        if !row.is_object() {
+            lines.push(vec![cell(row)]);
+            continue;
+        }
+        let mut values = Vec::new();
+        for (key, width) in columns.iter().zip(&mut widths) {
+            let text = cell(field(row, key)).replace(['\t', '\n'], " ");
+            *width = (*width).max(text.chars().count().min(80));
+            values.push(text);
+        }
+        lines.push(values);
+    }
+    for line in lines {
+        for (i, text) in line.iter().enumerate() {
+            if i + 1 < line.len() {
+                write!(out, "{text:width$}  ", width = widths[i])?;
+            } else {
+                writeln!(out, "{text}")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
